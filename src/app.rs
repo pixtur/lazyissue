@@ -2262,6 +2262,9 @@ impl App {
     }
 
     fn apply_group_inner(&mut self, changes: Vec<Change>, record_undo: bool) -> usize {
+        // the focused issue keeps the cursor if it is still shown (e.g. moved into
+        // another status section)
+        let followed = self.focused_id();
         let mut inverses = Vec::new();
         for c in changes {
             let Some(p) = self.project.as_mut() else { return 0 };
@@ -2282,6 +2285,13 @@ impl App {
             self.undo.push(inverses);
         }
         self.clamp_cursor();
+        if let Some(id) = followed.filter(|_| n > 0) {
+            let at = self.view_rows().iter().position(|&r| matches!(r, RowRef::Item(i) | RowRef::Extra(i) if self.item(i).id == id));
+            if let Some(i) = at {
+                self.list_cursor = i;
+                self.list_free = None;
+            }
+        }
         n
     }
 
@@ -5906,6 +5916,8 @@ mod tests {
         assert!(ops[0].contains("Transition") && ops[0].contains("PROJ-1") && ops[0].contains("Review"), "{ops:?}");
         let st = |a: &App, id: &str| a.project.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().status.clone();
         assert_eq!(st(&a, "A").as_deref(), Some("Review"));
+        // the cursor follows it into the Review section
+        assert_eq!(a.focused_id().as_deref(), Some("A"));
         // d again: already done, nothing sent
         focus(&mut a, "A");
         a.on_key(k('d'));
@@ -5913,6 +5925,7 @@ mod tests {
         // undo moves it back (another transition)
         a.on_key(k('u'));
         assert_eq!(st(&a, "A").as_deref(), Some("Doing"));
+        assert_eq!(a.focused_id().as_deref(), Some("A"), "undo follows it back");
         assert_eq!(sent_ops().len(), 1);
         // x: needs a resolution, refused with a message
         a.on_key(k('x'));
