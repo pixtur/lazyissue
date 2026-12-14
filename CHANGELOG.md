@@ -6,6 +6,8 @@ All notable changes to lazyissue. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Changed
 
 - **Renamed from lazysift to lazyissue** (binary, config files, folders). Config files under
