@@ -138,33 +138,39 @@ pub fn issue_ref(it: &Item, context_repo: Option<&str>) -> Option<String> {
     })
 }
 
+/// How well `query` matches an issue (lower is better; None: not at all): digits match
+/// the number from its start (the exact number first), other text the key from its
+/// start, then the title. An empty query matches everything.
+pub fn issue_score(query: &str, number: u64, key: Option<&str>, title: &str) -> Option<u8> {
+    let q = query.trim();
+    let num = number.to_string();
+    if q.is_empty() {
+        return Some(0);
+    }
+    if q.chars().all(|c| c.is_ascii_digit()) {
+        return if num == q {
+            Some(0)
+        } else if num.starts_with(q) {
+            Some(1)
+        } else {
+            None
+        };
+    }
+    let key = key.unwrap_or(&num);
+    if key.to_lowercase().starts_with(&q.to_lowercase()) {
+        return Some(if key.eq_ignore_ascii_case(q) { 0 } else { 1 });
+    }
+    score(q, title).map(|s| s + 2)
+}
+
 /// Issues matching `query`, best first, at most `limit`: a number or key matches from
 /// its start (an exact number first), otherwise the title. An empty query lists the
 /// issues in the project's order. Issues not created yet (no number) are left out.
 pub fn issues(items: &[Item], query: &str, context_repo: Option<&str>, limit: usize) -> Vec<Candidate> {
-    let q = query.trim();
-    let digits = !q.is_empty() && q.chars().all(|c| c.is_ascii_digit());
     let mut found: Vec<(u8, usize, &Item)> = Vec::new();
     for (pos, it) in items.iter().enumerate() {
         let Some(number) = it.number.filter(|&n| n > 0) else { continue };
-        let num = number.to_string();
-        let key = it.key.clone().unwrap_or_else(|| num.clone());
-        let s = if q.is_empty() {
-            Some(0)
-        } else if digits {
-            if num == q {
-                Some(0)
-            } else if num.starts_with(q) {
-                Some(1)
-            } else {
-                None
-            }
-        } else if key.to_lowercase().starts_with(&q.to_lowercase()) {
-            Some(if key.eq_ignore_ascii_case(q) { 0 } else { 1 })
-        } else {
-            score(q, &it.title).map(|s| s + 2)
-        };
-        if let Some(s) = s {
+        if let Some(s) = issue_score(query, number, it.key.as_deref(), &it.title) {
             found.push((s, pos, it));
         }
     }

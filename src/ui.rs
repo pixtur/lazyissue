@@ -1745,7 +1745,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let limited: Vec<(&str, &str)> = {
         let w = writes.as_deref().unwrap_or("");
         let mut v = Vec::new();
-        for (field, key, what) in [("rank", "JK", "rank"), ("title", "r", "rename"), ("description", "e", "description"), ("milestone", "m/M", "milestone"), ("labels", "t", "labels"), ("comments", "c", "comment"), ("assignee", "a/A", "assign"), ("create", "n", "new")] {
+        for (field, key, what) in [("rank", "JK", "rank"), ("title", "r", "rename"), ("description", "e", "description"), ("milestone", "m/M", "milestone"), ("labels", "t", "labels"), ("comments", "c", "comment"), ("assignee", "a/A", "assign"), ("create", "n", "new"), ("links", "L", "link")] {
             if w.contains(field) {
                 v.push((key, what));
             }
@@ -1916,8 +1916,8 @@ fn draw_popup(f: &mut Frame, area: Rect, app: &mut App) {
     let rows = if pp.top.is_empty() { pp.options.len() - pp.more.map_or(0, |_| 1) } else { pp.top.len() + 1 };
     let h = if is_confirm { pp.options.len() as u16 + 2 } else { (rows as u16 + 4).clamp(6, 26) };
     let miller = pp.kind == PopupKind::Milestone;
-    let wide = matches!(pp.kind, PopupKind::Assignee | PopupKind::Attachments);
-    let r = centered(area, if is_confirm { 60 } else if miller { 78 } else if wide { 52 } else { 44 }, h);
+    let wide = matches!(pp.kind, PopupKind::Assignee | PopupKind::Attachments | PopupKind::LinkType);
+    let r = centered(area, if is_confirm { 60 } else if miller || pp.kind == PopupKind::LinkTarget { 78 } else if wide { 52 } else { 44 }, h);
     f.render_widget(Clear, r);
     let hint = if pp.multi() {
         "space toggle · enter apply"
@@ -2097,6 +2097,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("T", "Type (Bug, Feature, …)"),
         ("a", "Assign (Jira)"),
         ("A", "Assign to me; again: unassign (Jira)"),
+        ("L", "Link to another issue: pick it, then the type (Jira)"),
         ("s  z", "Status / Size"),
         ("n", "New issue below (on a separator: top of group)"),
         ("r", "Rename (edit title inline)"),

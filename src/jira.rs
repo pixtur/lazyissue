@@ -140,6 +140,26 @@ impl Client {
         str_of(&v["id"]).ok_or_else(|| anyhow!("Jira created the comment but sent no id"))
     }
 
+    /// Create one issue link with a body built by `link_body`. Nothing else is sent.
+    async fn post_link(&self, body: &Value) -> Result<()> {
+        let path = "/rest/api/2/issueLink";
+        let resp = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .header("Accept", "application/json")
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("POST {path}"))?;
+        let status = resp.status();
+        if status.as_u16() != 201 {
+            let v: Value = resp.json().await.unwrap_or_default();
+            bail!("Jira HTTP {status} for POST {path}: {} {}", v["errorMessages"], v["errors"]);
+        }
+        Ok(())
+    }
+
     /// Create one issue with these fields; returns its key. Nothing else is sent.
     async fn post_issue(&self, fields: &Value) -> Result<String> {
         let path = "/rest/api/2/issue";
@@ -414,6 +434,31 @@ fn comment_body(wiki: &str) -> Value {
     serde_json::json!({ "body": wiki })
 }
 
+/// The JSON of a new link "`from` <outward description> `to`" (e.g. `from` blocks `to`):
+/// the type by name and the two keys, nothing else (no comment). Jira's "first issue"
+/// (the one the outward description reads from) is `inwardIssue`.
+fn link_body(type_name: &str, from: &str, to: &str) -> Value {
+    serde_json::json!({ "type": { "name": type_name }, "inwardIssue": { "key": from }, "outwardIssue": { "key": to } })
+}
+
+/// The link types of `GET /rest/api/2/issueLinkType` (name, inward, outward).
+fn parse_link_types(v: &Value) -> Vec<LinkType> {
+    v["issueLinkTypes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Some(LinkType { name: str_of(&t["name"])?, inward: str_of(&t["inward"])?, outward: str_of(&t["outward"])? }))
+        .collect()
+}
+
+/// Does an issue's `issuelinks` field hold a link of this type to `other`? `outward`:
+/// "this issue <outward> other" (Jira lists `other` as `outwardIssue`), else
+/// "this issue <inward> other" (`inwardIssue`).
+fn has_link(issuelinks: &Value, type_name: &str, other: &str, outward: bool) -> bool {
+    let side = if outward { "outwardIssue" } else { "inwardIssue" };
+    issuelinks.as_array().into_iter().flatten().any(|l| l["type"]["name"].as_str() == Some(type_name) && l[side]["key"].as_str() == Some(other))
+}
+
 /// The JSON of a rank write: one issue, placed directly after (or before) another.
 fn rank_body(key: &str, after: bool, reference: &str, field_id: u64) -> Value {
     let side = if after { "rankAfterIssue" } else { "rankBeforeIssue" };
@@ -622,6 +667,8 @@ pub struct Jira {
     /// People seen in the scope (assignees, reporters, the viewer): display name →
     /// login name; None when two people share a display name.
     people: Mutex<HashMap<String, Option<String>>>,
+    /// Issue link types (only loaded when `links` may be written).
+    link_types: Mutex<Vec<LinkType>>,
     /// What the scope's issues look like (types, components), for new issues.
     stats: Mutex<ScopeStats>,
     /// The viewer's login name (the reporter of new issues).
@@ -674,6 +721,7 @@ impl Jira {
             cfg,
             loaded: Mutex::new(HashMap::new()),
             people: Mutex::new(HashMap::new()),
+            link_types: Mutex::new(Vec::new()),
             stats: Mutex::new(ScopeStats::default()),
             me: Mutex::new(None),
             writes: AtomicUsize::new(0),
@@ -857,6 +905,76 @@ impl Jira {
             self.loaded.lock().unwrap().insert(key.to_string(), Loaded { updated, ..before });
         }
         Ok(())
+    }
+
+    /// Link `key` to `other` ("key <outward> other", or <inward> with `outward` false):
+    /// both issues on the allowlist, loaded, inside the scope and unchanged since
+    /// loading (a link changes both); the type one of Jira's own (loaded); an existing
+    /// identical link is left alone. Journaled before sending, read back from `key`.
+    /// Links are never deleted: a wrong one has to be removed in Jira.
+    async fn write_link(&self, key: &str, other: &str, type_name: &str, outward: bool) -> Result<()> {
+        self.allowed(key, "links").map_err(|e| anyhow!(e))?;
+        self.allowed(other, "links").map_err(|e| anyhow!(e))?;
+        if !crate::config::is_issue_key(key) || !crate::config::is_issue_key(other) || key == other {
+            bail!("not a valid link: {key} to {other}");
+        }
+        let lt = self.link_types.lock().unwrap().iter().find(|t| t.name == type_name).cloned();
+        let Some(lt) = lt else { bail!("Jira has no link type \"{type_name}\" (as loaded); nothing sent") };
+        let (before, before_other) = {
+            let l = self.loaded.lock().unwrap();
+            (l.get(key).cloned(), l.get(other).cloned())
+        };
+        let Some(before) = before else { bail!("{key} was not loaded in this session: reload first") };
+        let Some(before_other) = before_other else { bail!("{other} was not loaded in this session: reload first") };
+        let now = self.check_current(key, &before, Some("issuelinks")).await?;
+        self.check_current(other, &before_other, None).await?;
+        if has_link(&now["issuelinks"], type_name, other, outward) {
+            return Ok(()); // already linked so
+        }
+        let verb = if outward { &lt.outward } else { &lt.inward };
+        let (from, to) = if outward { (key, other) } else { (other, key) };
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        let dry = self.cfg.writes.dry_run;
+        let body = link_body(type_name, from, to);
+        let request = serde_json::json!({ "method": "POST", "path": "/rest/api/2/issueLink", "body": body });
+        let entry = |state: &str| {
+            serde_json::json!({
+                "host": self.host(), "key": key, "field": "issuelinks",
+                "old": Value::Null, "new": format!("{key} {verb} {other}"), "state": state, "request": request,
+            })
+        };
+        journal(&self.journal, entry(if dry { "dry run (not sent)" } else { "sending" }))
+            .with_context(|| format!("can't write the journal {}; nothing sent", self.journal.display()))?;
+        if dry {
+            bail!("Dry run: would link {key} {verb} {other} (not sent; see {})", self.journal.display());
+        }
+        if let Err(e) = self.client.post_link(&body).await {
+            let _ = journal(&self.journal, entry(&format!("failed: {e:#}")));
+            return Err(e);
+        }
+        let v = self.client.get(&format!("/rest/api/2/issue/{key}"), &[("fields", "issuelinks,updated".into())]).await?;
+        if !has_link(&v["fields"]["issuelinks"], type_name, other, outward) {
+            let reversed = has_link(&v["fields"]["issuelinks"], type_name, other, !outward);
+            let shown = if reversed { format!("the other way round ({key} {} {other})", if outward { &lt.inward } else { &lt.outward }) } else { "no such link".into() };
+            let _ = journal(&self.journal, entry(&format!("sent, but Jira shows {shown}")));
+            bail!("{key}: Jira shows {shown} after the change; fix it in Jira (lazyissue never deletes links); reloading");
+        }
+        let _ = journal(&self.journal, entry("verified"));
+        let updated = str_of(&v["fields"]["updated"]).unwrap_or_default();
+        self.loaded.lock().unwrap().insert(key.to_string(), Loaded { updated, ..before });
+        // the other issue's `updated` changed too: take it as the new base
+        let o = self.client.get(&format!("/rest/api/2/issue/{other}"), &[("fields", "updated".into())]).await?;
+        let updated = str_of(&o["fields"]["updated"]).unwrap_or_default();
+        self.loaded.lock().unwrap().insert(other.to_string(), Loaded { updated, ..before_other });
+        Ok(())
+    }
+
+    /// Tests: pretend a load found these link types.
+    #[cfg(test)]
+    pub fn with_link_types(self, types: &[(&str, &str, &str)]) -> Self {
+        *self.link_types.lock().unwrap() =
+            types.iter().map(|(n, i, o)| LinkType { name: n.to_string(), inward: i.to_string(), outward: o.to_string() }).collect();
+        self
     }
 
     /// Everything before sending a new issue (read-only: the create screen is read):
@@ -1379,7 +1497,13 @@ impl Jira {
             people.clear();
             learn_people(&mut people, issues.iter().flat_map(|i| [&i["fields"]["assignee"], &i["fields"]["reporter"]]).chain([&myself]));
         }
-        let p = build_project(&self.cfg, &meta.inputs(&issues));
+        let mut p = build_project(&self.cfg, &meta.inputs(&issues));
+        // link types: only asked for when links may be written (one more GET)
+        if self.cfg.writes.enabled && self.cfg.writes.fields.iter().any(|f| f == "links") {
+            let types = parse_link_types(&c.get("/rest/api/2/issueLinkType", &[]).await?);
+            *self.link_types.lock().unwrap() = types.clone();
+            p.link_types = types;
+        }
         self.remember(&p);
         *self.meta.lock().unwrap() = Some(meta);
         Ok(p)
@@ -1547,6 +1671,7 @@ impl Backend for Jira {
                         | RemoteOp::AddLabels { content_id, .. }
                         | RemoteOp::RemoveLabels { content_id, .. }
                         | RemoteOp::AddComment { content_id, .. }
+                        | RemoteOp::AddLink { content_id, .. }
                         | RemoteOp::SetAssignee { content_id, .. }
                         | RemoteOp::Transition { content_id, .. } => content_id.clone(),
                         RemoteOp::Move { item_id, .. } => item_id.clone(),
@@ -1585,6 +1710,7 @@ impl Jira {
                 RemoteOp::AddLabels { content_id, label_ids } => self.write_list(content_id, ListField::Labels, label_ids, &[]).await,
                 RemoteOp::RemoveLabels { content_id, label_ids } => self.write_list(content_id, ListField::Labels, &[], label_ids).await,
                 RemoteOp::AddComment { content_id, body } => self.write_comment(content_id, body).await,
+                RemoteOp::AddLink { content_id, other, link_type, outward } => self.write_link(content_id, other, link_type, *outward).await,
                 RemoteOp::SetAssignee { content_id, to } => self.write_assignee(content_id, to.as_deref()).await,
                 RemoteOp::Transition { content_id, to } => self.write_transition(content_id, to).await,
                 _ => Err(anyhow!(LIMITED)),
@@ -1864,6 +1990,7 @@ pub fn build_project(cfg: &JiraConfig, inp: &Inputs) -> Project {
         priorities,
         usual_priority,
         jira: true,
+        link_types: Vec::new(),
         warnings,
     }
 }
@@ -2323,6 +2450,57 @@ mod tests {
         assert!(err("PROJ-2", &"x".repeat(30_001)).contains("too long"));
         assert!(err("PROJ-2", "hello").contains("not loaded"));
         assert_eq!(j.writes.load(Ordering::SeqCst), 0);
+    }
+
+    /// Links: the JSON names the type and the two keys only; the types come from Jira
+    /// (two made-up sets of types); refusals happen before anything is sent.
+    #[test]
+    fn link_body_types_and_refusals() {
+        assert_eq!(
+            link_body("Blocks", "PROJ-2", "PROJ-7").to_string(),
+            r#"{"inwardIssue":{"key":"PROJ-2"},"outwardIssue":{"key":"PROJ-7"},"type":{"name":"Blocks"}}"#
+        );
+        let types = serde_json::json!({ "issueLinkTypes": [
+            { "id": "1", "name": "Blocks", "inward": "is blocked by", "outward": "blocks" },
+            { "id": "2", "name": "Relates", "inward": "relates to", "outward": "relates to" },
+            { "id": "3", "name": "broken" },
+        ]});
+        let t = parse_link_types(&types);
+        assert_eq!(t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Blocks", "Relates"]);
+        assert_eq!(t[0].inward, "is blocked by");
+        // as an issue lists its links: "PROJ-2 blocks PROJ-7", "PROJ-2 is cloned by OPS-1"
+        let links = serde_json::json!([
+            { "type": { "name": "Blocks" }, "outwardIssue": { "key": "PROJ-7" } },
+            { "type": { "name": "Cloners" }, "inwardIssue": { "key": "OPS-1" } },
+        ]);
+        assert!(has_link(&links, "Blocks", "PROJ-7", true));
+        assert!(!has_link(&links, "Blocks", "PROJ-7", false));
+        assert!(has_link(&links, "Cloners", "OPS-1", false));
+        assert!(!has_link(&links, "Blocks", "OPS-1", true));
+        assert!(!has_link(&Value::Null, "Blocks", "PROJ-7", true));
+
+        let mut c = writes_cfg(true);
+        c.writes.fields = vec!["links".into()];
+        c.writes.issues = vec!["PROJ-2".into(), "PROJ-7".into()];
+        let j = Jira::new(c, "t".into()).with_link_types(&[("Duplicate", "is duplicated by", "duplicates")]);
+        let err = |key: &str, other: &str, ty: &str| {
+            let op = RemoteOp::AddLink { content_id: key.into(), other: other.into(), link_type: ty.into(), outward: true };
+            rt().block_on(j.execute(&op)).unwrap_err().to_string()
+        };
+        assert!(err("PROJ-3", "PROJ-7", "Duplicate").contains("allowlist"));
+        assert!(err("PROJ-2", "PROJ-3", "Duplicate").contains("allowlist"), "the other issue changes too");
+        assert!(err("PROJ-2", "PROJ-2", "Duplicate").contains("not a valid link"));
+        assert!(err("PROJ-2", "PROJ-7", "Blocks").contains("no link type"), "only Jira's own types");
+        assert!(err("PROJ-2", "PROJ-7", "Duplicate").contains("not loaded"));
+        assert_eq!(j.writes.load(Ordering::SeqCst), 0);
+        // without "links" on the field list: refused, even for allowlisted issues
+        let mut c = writes_cfg(true);
+        c.writes.issues = vec!["*".into()];
+        let j = Jira::new(c, "t".into()).with_link_types(&[("Duplicate", "is duplicated by", "duplicates")]);
+        let op = RemoteOp::AddLink { content_id: "PROJ-2".into(), other: "PROJ-7".into(), link_type: "Duplicate".into(), outward: false };
+        assert!(rt().block_on(j.execute(&op)).unwrap_err().to_string().contains("links is not on the write allowlist"));
+        let off = Jira::new(writes_cfg(false), "t".into());
+        assert!(rt().block_on(off.execute(&op)).unwrap_err().to_string().contains("read-only"));
     }
 
     /// Rank writes: the JSON names one issue and one neighbour; refusals happen before

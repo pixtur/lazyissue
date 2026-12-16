@@ -179,7 +179,7 @@ List columns: `state`, `type`, `priority`, `key`, `title`, `assignee`, `labels`,
 
 Opt-in. lazyissue can change the **title**, the **description**, the **rank** (the order), the **milestone**
 (Fix Version), the **labels** and the **assignee** of issues you list by key, add
-**comments** to them, and **create** issues, and nothing else. It is off by default and can only be switched on in
+**comments** to them, **link** them, and **create** issues, and nothing else. It is off by default and can only be switched on in
 your personal `.lazyissue.local.toml` (in `.lazyissue.toml` it is an error, so a committed
 file never turns it on for the team):
 
@@ -187,7 +187,7 @@ file never turns it on for the team):
 [jira.writes]
 enabled = true
 issues  = ["PROJ-123"]   # allowlist: only these issues ("*": every issue in the scope)
-fields  = ["title", "description", "rank", "milestone", "labels", "comments", "assignee", "create", "status"]   # allowlist: what may change
+fields  = ["title", "description", "rank", "milestone", "labels", "comments", "assignee", "create", "status", "links"]   # allowlist: what may change
 dry_run = true           # default: check and log, but don't send
 # session_limit = 5      # at most this many writes per session
 # per_minute = 3         # more than this per minute: lazyissue asks (y/n)
@@ -255,6 +255,17 @@ with a message, nothing sent. A transition whose screen requires a field (e.g. a
 resolution) is refused with its name, too. More than 3 issues at once ask first. `u`
 moves the issue back, with another transition and the same checks (the workflow must
 allow the way back).
+
+With `links` allowed, `L` links the selected (or focused) issues to another issue: a
+search box over the loaded issues (number, key or title words, like the
+[`#` completion](#completion--people--issues)), then Jira's own link types in both
+directions, e.g. *blocks PROJ-7* or *is blocked by PROJ-7*. The types are read from Jira
+(`/rest/api/2/issueLinkType`) when links are allowed; lazyissue knows no type names of its
+own. A link changes both issues, so **both** must be on the issue allowlist, inside the
+scope and unchanged since loading. A link that exists already is not sent again. Jira is
+asked which links the issue has afterwards; if it shows the link the other way round,
+lazyissue says so. **A link can't be undone in lazyissue** (it never deletes links): remove
+a wrong one in Jira. Links are not shown in the detail panel yet.
 
 Before sending, lazyissue checks again that the issue is still inside the `scope` and that
 nobody changed it in Jira since it was loaded. It writes the old and new value to a journal
@@ -477,6 +488,7 @@ Press **`?`** in the app for the same list.
 | `t` | Labels (popup, multi-select; `◪` = only some of the selected issues have it, left as it is unless you toggle it) |
 | `a` | Assign (popup; Jira) |
 | `A` | Assign to me; again: unassign (Jira) |
+| `L` | Link to another issue: search it, then pick the link type (Jira; GitHub: mention it in a comment with `c` and `#`) |
 | `T` | Issue type: Bug, Feature, … (popup; issues only, PRs have no type) |
 | `s` | Status (popup) |
 | `z` | Size (popup) |

@@ -196,6 +196,10 @@ pub struct Project {
     /// The priority most issues have; shown without an icon.
     #[serde(default)]
     pub usual_priority: Option<String>,
+    /// Issue link types the tracker offers (Jira, only loaded when links may be
+    /// written). Never hard-coded: names and directions come from the tracker.
+    #[serde(default)]
+    pub link_types: Vec<LinkType>,
     /// Loaded from Jira (no "Mismatch" filter, no milestone editing yet).
     #[serde(default)]
     pub jira: bool,
@@ -203,6 +207,15 @@ pub struct Project {
     /// have). Shown once after loading; not cached.
     #[serde(skip)]
     pub warnings: Vec<String>,
+}
+
+/// An issue link type (Jira `issueLinkType`): "A <outward> B" is "B <inward> A",
+/// e.g. outward "blocks", inward "is blocked by".
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LinkType {
+    pub name: String,
+    pub inward: String,
+    pub outward: String,
 }
 
 #[derive(Clone, Debug)]

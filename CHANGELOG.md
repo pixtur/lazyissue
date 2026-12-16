@@ -25,6 +25,13 @@ All notable changes to lazyissue. The format follows
   people share is refused instead of guessed. `#` lists the project's issues by number,
   key or title words and inserts the full key (`#123`, `PROJ-123`). `Tab` / `Enter`
   insert, `Esc` closes the list.
+- **Jira: issue links.** With `links` in the write allowlist, `L` links the selected (or
+  focused) issues to another loaded issue: search it like the `#` completion, then pick
+  one of Jira's own link types and its direction (*blocks* / *is blocked by*, loaded from
+  Jira, never built in). Both issues must be allowlisted, inside the scope and unchanged;
+  journal, dry run, write limits and the question for many issues apply as for every
+  write, and the link is read back. A link can't be undone in lazyissue (links are never
+  deleted). On GitHub, `L` points to mentioning the issue in a comment (`c`, then `#`).
 
 ### Changed
 

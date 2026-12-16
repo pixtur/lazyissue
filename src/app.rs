@@ -87,6 +87,9 @@ pub enum Change {
     Move { item: String, after: Option<String> },
     Text { item: String, title: String, body: String },
     MilestoneOpen { title: String, open: bool },
+    /// A new issue link (Jira): "`item` <outward> `other`" (or <inward>). Never undone:
+    /// links are never deleted, so it is applied without an undo entry.
+    Link { item: String, other: String, link_type: String, outward: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,6 +103,10 @@ pub enum PopupKind {
     Milestone,
     Labels,
     CloseMilestone,
+    /// Link the targets to an issue (L): first the issue, then `LinkType`
+    LinkTarget,
+    /// The link type and direction, after `LinkTarget`
+    LinkType,
     /// Assign to a person (A)
     Assignee,
     /// Attachments and images of the focused issue (O): open one
@@ -133,6 +140,8 @@ pub struct Popup {
     /// and those still in that state (untouched: applying leaves them as they are).
     pub mixed_initial: HashSet<usize>,
     pub mixed: HashSet<usize>,
+    /// `LinkTarget`: per option (number, key, title), to match like the `#` completion.
+    pub link_refs: Vec<(u64, Option<String>, String)>,
 }
 
 impl Popup {
@@ -171,6 +180,17 @@ impl Popup {
     pub fn visible(&self) -> Vec<usize> {
         if self.filter.is_empty() && !self.top.is_empty() {
             return self.top.iter().copied().chain(self.more).collect();
+        }
+        // issues: matched like the `#` completion (number, key, title words)
+        if self.kind == PopupKind::LinkTarget {
+            let mut v: Vec<(u8, usize)> = self
+                .link_refs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (n, k, t))| crate::complete::issue_score(&self.filter, *n, k.as_deref(), t).map(|s| (s, i)))
+                .collect();
+            v.sort();
+            return v.into_iter().map(|(_, i)| i).collect();
         }
         let f = self.filter.to_lowercase();
         let (mut exact, mut loose) = (Vec::new(), Vec::new());
@@ -608,6 +628,8 @@ pub struct App {
     pub completion: Option<Completion>,
     /// Esc closed the completion of the token starting here: not shown again for it.
     completion_off: Option<usize>,
+    /// `L`: the issue (item id) picked in the link popup, while its type is picked.
+    link_to: Option<String>,
     /// Esc pressed once on a modified editor.
     editor_esc_armed: bool,
     /// Original text of the body being edited (to detect changes).
@@ -741,6 +763,7 @@ impl App {
             editor_esc_armed: false,
             completion: None,
             completion_off: None,
+            link_to: None,
             editor_original: String::new(),
             group_prefix: false,
             group_cursor: 0,
@@ -876,6 +899,9 @@ impl App {
                     self.backend.check_write(content_id, "labels").is_ok()
                 }
                 RemoteOp::AddComment { content_id, .. } => self.backend.check_write(content_id, "comments").is_ok(),
+                RemoteOp::AddLink { content_id, other, .. } => {
+                    self.backend.check_write(content_id, "links").is_ok() && self.backend.check_write(other, "links").is_ok()
+                }
                 RemoteOp::SetAssignee { content_id, .. } => self.backend.check_write(content_id, "assignee").is_ok(),
                 RemoteOp::Transition { content_id, .. } => self.backend.check_write(content_id, "status").is_ok(),
                 RemoteOp::CreateIssue { .. } => self.backend.check_write("", "create").is_ok(),
@@ -2003,6 +2029,10 @@ impl App {
                             ren(a);
                         }
                     }
+                    Change::Link { item, other, .. } => {
+                        ren(item);
+                        ren(other);
+                    }
                     Change::MilestoneOpen { .. } => {}
                 }
             }
@@ -3090,6 +3120,101 @@ impl App {
 
     // ───────────────────────── popups ─────────────────────────
 
+    /// `L` (Jira): link the selected (or focused) issues to another loaded issue. First
+    /// the issue (searched like the `#` completion), then the link type and direction.
+    fn open_link_popup(&mut self) {
+        let targets = self.targets();
+        let Some(p) = &self.project else { return };
+        if targets.is_empty() {
+            return self.info("No issue under the cursor");
+        }
+        if p.link_types.is_empty() {
+            return self.info("No link types loaded from Jira (links need \"links\" in jira.writes.fields; R reloads)");
+        }
+        let (mut options, mut refs) = (Vec::new(), Vec::new());
+        for it in p.items.iter().filter(|i| !targets.contains(&i.id) && i.content_id.is_some()) {
+            let Some(n) = it.number.filter(|&n| n > 0) else { continue };
+            options.push(PopOpt { name: format!("{}  {}", it.display_id(), it.title), value: Some(it.id.clone()), color: theme::TEXT, checked: false });
+            refs.push((n, it.key.clone(), it.title.clone()));
+        }
+        let title = format!("Link {} to …", self.subject(&targets));
+        self.link_to = None;
+        self.popup_offset = 0;
+        self.popup = Some(Popup {
+            kind: PopupKind::LinkTarget,
+            title,
+            options,
+            filter: String::new(),
+            cursor: 0,
+            targets,
+            initial: HashSet::new(),
+            col: 0,
+            gcursor: 0,
+            top: vec![],
+            more: None,
+            mixed_initial: HashSet::new(),
+            mixed: HashSet::new(),
+            link_refs: refs,
+        });
+    }
+
+    /// The second step of `L`: every link type of Jira in both directions, e.g.
+    /// "blocks PROJ-7" and "is blocked by PROJ-7".
+    fn open_link_type_popup(&mut self, targets: Vec<String>, other: String) {
+        let Some(p) = &self.project else { return };
+        let Some(o) = p.items.iter().find(|i| i.id == other) else { return };
+        let shown = o.display_id();
+        let mut options = Vec::new();
+        for t in &p.link_types {
+            options.push(PopOpt { name: format!("{} {shown}", t.outward), value: Some(format!("out:{}", t.name)), color: theme::BLUE, checked: false });
+            if t.inward != t.outward {
+                options.push(PopOpt { name: format!("{} {shown}", t.inward), value: Some(format!("in:{}", t.name)), color: theme::SAPPHIRE, checked: false });
+            }
+        }
+        let title = format!("{} …", self.subject(&targets));
+        self.link_to = Some(other);
+        self.popup_offset = 0;
+        self.popup = Some(Popup {
+            kind: PopupKind::LinkType,
+            title,
+            options,
+            filter: String::new(),
+            cursor: 0,
+            targets,
+            initial: HashSet::new(),
+            col: 0,
+            gcursor: 0,
+            top: vec![],
+            more: None,
+            mixed_initial: HashSet::new(),
+            mixed: HashSet::new(),
+            link_refs: Vec::new(),
+        });
+    }
+
+    /// Send the links picked with `L`: through the write checks (allowlists, the
+    /// question for many issues, the rate limit), without an undo entry.
+    fn apply_links(&mut self, targets: &[String], other: &str, value: &str) {
+        let (outward, name) = match value.split_once(':') {
+            Some(("out", n)) => (true, n),
+            Some(("in", n)) => (false, n),
+            _ => return,
+        };
+        let Some(p) = &self.project else { return };
+        let Some(lt) = p.link_types.iter().find(|t| t.name == name).cloned() else { return };
+        let shown = p.items.iter().find(|i| i.id == other).map(|i| i.display_id()).unwrap_or_default();
+        let changes: Vec<Change> = targets
+            .iter()
+            .filter(|t| t.as_str() != other)
+            .map(|t| Change::Link { item: t.clone(), other: other.to_string(), link_type: name.to_string(), outward })
+            .collect();
+        let verb = if outward { lt.outward } else { lt.inward };
+        let subj = self.subject(targets);
+        if self.apply_group(changes, false) > 0 {
+            self.info(format!("Linked: {subj} {verb} {shown} (a link can't be undone here; remove it in Jira)"));
+        }
+    }
+
     fn open_popup(&mut self, kind: PopupKind) {
         let targets = self.targets();
         let Some(p) = &self.project else { return };
@@ -3106,7 +3231,7 @@ impl App {
         let mut short: (Vec<usize>, usize) = (vec![], 0);
         let mut mixed: HashSet<usize> = HashSet::new();
         let (title, options, current): (&str, Vec<PopOpt>, Option<String>) = match kind {
-            PopupKind::CloseMilestone => return,
+            PopupKind::CloseMilestone | PopupKind::LinkTarget | PopupKind::LinkType => return,
             PopupKind::Attachments => return self.open_attachments(),
             PopupKind::Status | PopupKind::Size => {
                 let (field, cur, title) = if kind == PopupKind::Status {
@@ -3265,6 +3390,7 @@ impl App {
             more,
             mixed_initial: mixed.clone(),
             mixed,
+            link_refs: Vec::new(),
         });
     }
 
@@ -3363,6 +3489,14 @@ impl App {
                 self.open_url(&url);
             }
             return;
+        }
+        if matches!(pp.kind, PopupKind::LinkTarget | PopupKind::LinkType) {
+            let Some(value) = vis.get(pp.cursor).and_then(|&i| pp.options[i].value.clone()) else { return };
+            if pp.kind == PopupKind::LinkTarget {
+                return self.open_link_type_popup(pp.targets, value);
+            }
+            let Some(other) = self.link_to.take() else { return };
+            return self.apply_links(&pp.targets, &other, &value);
         }
         if pp.kind == PopupKind::CloseMilestone {
             let Some(value) = vis.get(pp.cursor).and_then(|&i| pp.options[i].value.clone()) else { return };
@@ -3733,6 +3867,7 @@ impl App {
             more: None,
             mixed_initial: HashSet::new(),
             mixed: HashSet::new(),
+            link_refs: Vec::new(),
         });
     }
 
@@ -4423,6 +4558,7 @@ impl App {
             more: None,
             mixed_initial: HashSet::new(),
             mixed: HashSet::new(),
+            link_refs: Vec::new(),
         });
     }
 
@@ -4491,6 +4627,7 @@ impl App {
                 KeyCode::Char('m' | 'M' | '<' | '>') if plain => Some("milestone"),
                 KeyCode::Char('t') if plain => Some("labels"),
                 KeyCode::Char('a' | 'A') if plain => Some("assignee"),
+                KeyCode::Char('L') if plain => Some("links"),
                 KeyCode::Char('s' | 'd') if plain && self.focus == Focus::List => Some("status"),
                 // on a board, x moves into the closed column (on a separator it deletes it)
                 KeyCode::Char('x') if plain && self.focus == Focus::List && self.board_columns() && self.focused_sep().is_none() => Some("status"),
@@ -4616,6 +4753,12 @@ impl App {
                     };
                     self.backend.check_write(it.content_id.as_deref().unwrap_or(""), field)?;
                 }
+                Change::Link { item, other, .. } => {
+                    for id in [item, other] {
+                        let it = p.items.iter().find(|i| &i.id == id).ok_or("issue vanished")?;
+                        self.backend.check_write(it.content_id.as_deref().unwrap_or(""), "links")?;
+                    }
+                }
                 _ => return Err(self.read_only.unwrap_or(crate::jira::READ_ONLY).into()),
             }
         }
@@ -4665,20 +4808,24 @@ impl App {
     fn changed_keys(&self, changes: &[Change]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for c in changes {
-            let id = match c {
-                Change::Text { item, .. } | Change::Move { item, .. } => item,
+            let ids: Vec<&String> = match c {
+                Change::Text { item, .. } | Change::Move { item, .. } => vec![item],
                 Change::Status { item, .. }
                 | Change::Milestone { item, .. }
                 | Change::Versions { item, .. }
                 | Change::IssueType { item, .. }
                 | Change::Labels { item, .. }
                 | Change::Assignee { item, .. }
-                | Change::Closed { item, .. } => item,
+                | Change::Closed { item, .. } => vec![item],
+                // a link changes both issues
+                Change::Link { item, other, .. } => vec![item, other],
                 _ => continue,
             };
-            let shown = self.project.as_ref().and_then(|p| p.items.iter().find(|i| &i.id == id)).map(|i| i.display_id()).unwrap_or_else(|| id.clone());
-            if !out.contains(&shown) {
-                out.push(shown);
+            for id in ids {
+                let shown = self.project.as_ref().and_then(|p| p.items.iter().find(|i| &i.id == id)).map(|i| i.display_id()).unwrap_or_else(|| id.clone());
+                if !out.contains(&shown) {
+                    out.push(shown);
+                }
             }
         }
         out
@@ -4734,6 +4881,9 @@ impl App {
             KeyCode::Char('a' | 'A') if self.read_only.is_none() => self.info("Assigning works with Jira only (so far)"),
             KeyCode::Char('a') => self.open_popup(PopupKind::Assignee),
             KeyCode::Char('A') => self.assign_to_me(),
+            // GitHub has no typed links: a reference in a comment is its way
+            KeyCode::Char('L') if !self.is_jira() => self.info("Links are a Jira feature. On GitHub, mention the issue in a comment: c, then # to pick it"),
+            KeyCode::Char('L') => self.open_link_popup(),
             KeyCode::Char(',') => {
                 if self.focused_id().is_some() || !self.selected.is_empty() {
                     self.group_prefix = true;
@@ -5111,6 +5261,17 @@ fn apply_change(p: &mut Project, c: Change) -> Result<Applied, String> {
                 Change::Move { item: item.clone(), after: old_after },
                 vec![RemoteOp::Move { project_id, item_id: item, after_id: after, before_id }],
             )))
+        }
+        // nothing changes locally (links aren't shown yet); the returned change is no
+        // inverse: links are applied without an undo entry
+        Change::Link { item, other, link_type, outward } => {
+            let cid = p.items[idx_of(p, &item)?].content_id.clone().ok_or("drafts can't be linked")?;
+            let oid = p.items[idx_of(p, &other)?].content_id.clone().ok_or("drafts can't be linked")?;
+            if cid == oid {
+                return Ok(None);
+            }
+            let op = RemoteOp::AddLink { content_id: cid, other: oid, link_type: link_type.clone(), outward };
+            Ok(Some((Change::Link { item, other, link_type, outward }, vec![op])))
         }
         Change::MilestoneOpen { title, open } => {
             let mut ops = Vec::new();
@@ -7659,6 +7820,104 @@ mod tests {
         );
         let state: Vec<String> = a.entries(Focus::State).iter().map(|e| e.label.clone()).collect();
         assert_eq!(state, vec!["Open", "Closed", "All"]);
+    }
+
+    /// App on a Jira backend whose write allowlist has these fields (all issues).
+    fn jira_links_app(fields: &[&str]) -> (App, tokio::runtime::Runtime) {
+        let (mut a, rt) = app(&["A", "B", "C", "D", "E"]);
+        let mut cfg = crate::config::JiraConfig {
+            url: "https://jira.example.com".into(),
+            scope: "project = OPS".into(),
+            fields: Default::default(),
+            create: Default::default(),
+            board: None,
+            writes: Default::default(),
+        };
+        cfg.writes = crate::config::JiraWrites {
+            enabled: true,
+            issues: vec!["*".into()],
+            fields: fields.iter().map(|f| f.to_string()).collect(),
+            per_minute: 100,
+            ..Default::default()
+        };
+        let backend = crate::jira::Jira::new(cfg, "t".into());
+        a.read_only = backend.read_only();
+        a.backend = Arc::new(backend);
+        let p = a.project.as_mut().unwrap();
+        p.jira = true;
+        p.link_types = vec![
+            LinkType { name: "Blocks".into(), inward: "is blocked by".into(), outward: "blocks".into() },
+            LinkType { name: "Relates".into(), inward: "relates to".into(), outward: "relates to".into() },
+        ];
+        for (n, it) in p.items.iter_mut().enumerate() {
+            let key = format!("OPS-{}", n + 1);
+            it.content_id = Some(key.clone());
+            it.key = Some(key);
+            it.number = Some(n as u64 + 1);
+            it.title = format!("Task {}", ["alpha", "beta", "gamma", "delta", "epsilon"][n]);
+        }
+        a.focus = Focus::List;
+        (a, rt)
+    }
+
+    /// L on Jira: pick the issue (searched like the # completion), then the type and
+    /// direction from Jira's own types; one AddLink, no undo entry.
+    #[test]
+    fn links_on_jira() {
+        let (mut a, _rt) = jira_links_app(&["links"]);
+        let press = |a: &mut App, c: KeyCode| a.on_key(KeyEvent::from(c));
+        focus(&mut a, "A");
+        press(&mut a, KeyCode::Char('L'));
+        assert_eq!(a.popup.as_ref().unwrap().kind, PopupKind::LinkTarget);
+        assert_eq!(a.popup.as_ref().unwrap().options.len(), 4, "not the issue itself");
+        for c in "gam".chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        let pp = a.popup.as_ref().unwrap();
+        assert_eq!(pp.options[pp.visible()[0]].name, "OPS-3  Task gamma");
+        press(&mut a, KeyCode::Enter);
+        let pp = a.popup.as_ref().unwrap();
+        assert_eq!(pp.kind, PopupKind::LinkType);
+        let names: Vec<&str> = pp.options.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["blocks OPS-3", "is blocked by OPS-3", "relates to OPS-3"]);
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Enter);
+        let ops = sent_ops();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert!(ops[0].contains(r#"AddLink { content_id: "OPS-1", other: "OPS-3", link_type: "Blocks", outward: false }"#), "{ops:?}");
+        assert!(a.message.as_ref().unwrap().0.contains("can't be undone"));
+        assert!(a.undo.is_empty(), "a link is never undone");
+    }
+
+    /// Linking many issues asks first and names them; without "links" on the field
+    /// list nothing opens; on GitHub, L explains the alternative.
+    #[test]
+    fn links_ask_for_many_and_are_refused_otherwise() {
+        let (mut a, _rt) = jira_links_app(&["links"]);
+        a.selected.extend(["A", "B", "C", "D"].map(String::from));
+        focus(&mut a, "A");
+        a.on_key(KeyEvent::from(KeyCode::Char('L')));
+        a.popup.as_mut().unwrap().filter = "OPS-5".into();
+        a.on_key(KeyEvent::from(KeyCode::Enter));
+        a.on_key(KeyEvent::from(KeyCode::Enter)); // "blocks OPS-5"
+        assert!(sent_ops().is_empty());
+        let q = &a.confirm.as_ref().expect("asks first").0;
+        assert!(q.contains("5 issues") && q.contains("OPS-5"), "{q}");
+        a.on_key(KeyEvent::from(KeyCode::Char('y')));
+        assert_eq!(sent_ops().len(), 4);
+
+        let (mut a, _rt) = jira_links_app(&["comments"]);
+        focus(&mut a, "A");
+        a.on_key(KeyEvent::from(KeyCode::Char('L')));
+        assert!(a.popup.is_none());
+        assert!(a.message.as_ref().unwrap().0.contains("links is not on the write allowlist"));
+
+        let (mut a, _rt) = app(&["A", "B"]);
+        a.focus = Focus::List;
+        focus(&mut a, "A");
+        a.on_key(KeyEvent::from(KeyCode::Char('L')));
+        assert!(a.popup.is_none());
+        assert!(a.message.as_ref().unwrap().0.contains("Jira feature"));
     }
 
     fn sent_ops() -> Vec<String> {

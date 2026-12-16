@@ -170,6 +170,15 @@ pub enum RemoteOp {
         content_id: String,
         body: String,
     },
+    /// Link two issues (Jira issue link): "`content_id` <outward> `other`" when
+    /// `outward`, else "`content_id` <inward> `other`". `link_type` is the type's name
+    /// as the tracker lists it. A link is never deleted, so it has no undo.
+    AddLink {
+        content_id: String,
+        other: String,
+        link_type: String,
+        outward: bool,
+    },
     /// Assign an issue to a person (display name, as shown) or to nobody.
     SetAssignee {
         content_id: String,

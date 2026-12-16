@@ -100,10 +100,10 @@ pub struct JiraConfig {
 /// The fields lazyissue can write to Jira: the title, the description (markdown sent
 /// as wiki markup), the rank (the order), the milestone (Fix Versions matching the
 /// pattern, with their paired versions), labels, new comments, the assignee, new issues
-/// (`create`: the issue allowlist doesn't apply to them, they have no key yet), and the
-/// status (one workflow transition; so far only to move a new issue into the section it
-/// was created in).
-pub const WRITABLE_FIELDS: &[&str] = &["title", "description", "rank", "milestone", "labels", "comments", "assignee", "create", "status"];
+/// (`create`: the issue allowlist doesn't apply to them, they have no key yet), the
+/// status (one workflow transition), and new issue links (`links`: both issues must be
+/// on the issue allowlist; links are never deleted).
+pub const WRITABLE_FIELDS: &[&str] = &["title", "description", "rank", "milestone", "labels", "comments", "assignee", "create", "status", "links"];
 
 /// Switches and limits for changes sent to Jira. Every write must pass all of them.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
