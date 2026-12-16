@@ -551,6 +551,9 @@ pub struct App {
     /// Main loop should open $EDITOR on the input popup's text.
     pub compose_external: bool,
     clipboard: Option<arboard::Clipboard>,
+    /// Tests: what would have gone to the clipboard (text, html). Never the real one.
+    #[cfg(test)]
+    last_copy: Option<(String, Option<String>)>,
     pub hits: Hits,
     pub list_offset: usize,
     /// Scrolled with the mouse wheel while the cursor was on this row: the view stays
@@ -687,6 +690,8 @@ impl App {
             input: None,
             compose_external: false,
             clipboard: None,
+            #[cfg(test)]
+            last_copy: None,
             hits: Hits::default(),
             list_offset: 0,
             list_free: None,
@@ -3555,13 +3560,28 @@ impl App {
     }
 
     fn copy(&mut self, text: String, what: &str) {
+        self.copy_rich(text, None, what);
+    }
+
+    /// Plain text, and optionally an HTML form of it for apps that paste rich text.
+    /// Without a system clipboard (OSC 52) only the plain text arrives.
+    fn copy_rich(&mut self, text: String, html: Option<String>, what: &str) {
+        #[cfg(test)]
+        {
+            self.last_copy = Some((text, html));
+            return self.info(format!("Copied {what}"));
+        }
+        #[allow(unreachable_code)]
         if self.clipboard.is_none() {
             self.clipboard = arboard::Clipboard::new().ok();
         }
         let ok = self
             .clipboard
             .as_mut()
-            .map(|c| c.set_text(text.clone()).is_ok())
+            .map(|c| match &html {
+                Some(h) => c.set_html(h.as_str(), Some(text.as_str())).is_ok(),
+                None => c.set_text(text.clone()).is_ok(),
+            })
             .unwrap_or(false);
         if !ok {
             // Fallback: OSC 52 (handled by the terminal).
@@ -3591,18 +3611,14 @@ impl App {
         self.copy(parts.join("\n---\n\n"), &format!("{n} issue{} as markdown", if n == 1 { "" } else { "s" }));
     }
 
+    /// `y` / Ctrl+L: the URLs of the target issues, one per line. Apps that paste
+    /// rich text get the id and title as a link instead.
     fn copy_url(&mut self) {
         let targets = self.targets();
         let Some(p) = &self.project else { return };
-        let urls: Vec<String> = p
-            .items
-            .iter()
-            .filter(|i| targets.contains(&i.id))
-            .filter_map(|i| i.url.clone())
-            .collect();
-        if !urls.is_empty() {
-            let n = urls.len();
-            self.copy(urls.join("\n"), &format!("{n} URL{}", if n == 1 { "" } else { "s" }));
+        let items: Vec<&Item> = p.items.iter().filter(|i| targets.contains(&i.id)).collect();
+        if let Some((text, html, n)) = link_clip(&items) {
+            self.copy_rich(text, Some(html), &format!("{n} URL{}", if n == 1 { "" } else { "s" }));
         }
     }
 
@@ -4473,6 +4489,7 @@ impl App {
             KeyCode::Char('g') | KeyCode::Home => self.list_cursor = 0,
             KeyCode::Char('G') | KeyCode::End => self.list_cursor = n.saturating_sub(1),
             KeyCode::Char('h') | KeyCode::Left => self.focus = self.last_sidebar,
+            KeyCode::Char('l') if ctrl => self.copy_url(),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.focus = Focus::Detail,
             KeyCode::Char(' ') if on_sep.is_some() => {
                 // on a separator: select all issues of its group (or unselect if all are)
@@ -4908,9 +4925,86 @@ pub fn is_mismatch(it: &Item) -> bool {
     done_status != it.closed
 }
 
+/// Clipboard text for "copy link": the URLs one per line, and an HTML form with
+/// "PROJ-123 Title" as a link per line. Issues without a URL are left out.
+/// None if no issue has one; else also the number of links.
+pub fn link_clip(items: &[&Item]) -> Option<(String, String, usize)> {
+    let with_url: Vec<(&Item, &str)> = items.iter().filter_map(|i| i.url.as_deref().map(|u| (*i, u))).collect();
+    if with_url.is_empty() {
+        return None;
+    }
+    let text = with_url.iter().map(|(_, u)| *u).collect::<Vec<_>>().join("\n");
+    let html = with_url
+        .iter()
+        .map(|(i, u)| {
+            let id = i.display_id();
+            let label = if id.is_empty() { i.title.clone() } else { format!("{id} {}", i.title) };
+            format!("<a href=\"{}\">{}</a>", html_escape(u), html_escape(&label))
+        })
+        .collect::<Vec<_>>()
+        .join("<br>\n");
+    Some((text, html, with_url.len()))
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Copy link (y / Ctrl+L): GitHub and Jira URLs, one line per issue, an HTML
+    /// form with id + title as the link text, issues without a URL left out.
+    #[test]
+    fn link_clip_text_and_html() {
+        let mut gh = item("A");
+        gh.number = Some(27);
+        gh.key = None;
+        gh.title = "Fix <b> & \"quotes\"".into();
+        gh.url = Some("https://github.com/example-org/repo/issues/27".into());
+        let mut jira = item("B");
+        jira.key = Some("PROJ-123".into());
+        jira.title = "Frontend crash".into();
+        jira.url = Some("https://jira.example.com/browse/PROJ-123".into());
+        let mut draft = item("C");
+        draft.url = None;
+
+        assert!(link_clip(&[&draft]).is_none());
+        let (text, html, n) = link_clip(&[&jira]).unwrap();
+        assert_eq!((text.as_str(), n), ("https://jira.example.com/browse/PROJ-123", 1));
+        assert_eq!(html, "<a href=\"https://jira.example.com/browse/PROJ-123\">PROJ-123 Frontend crash</a>");
+
+        let (text, html, n) = link_clip(&[&gh, &draft, &jira]).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(text, "https://github.com/example-org/repo/issues/27\nhttps://jira.example.com/browse/PROJ-123");
+        assert_eq!(
+            html,
+            "<a href=\"https://github.com/example-org/repo/issues/27\">#27 Fix &lt;b&gt; &amp; &quot;quotes&quot;</a><br>\n\
+             <a href=\"https://jira.example.com/browse/PROJ-123\">PROJ-123 Frontend crash</a>"
+        );
+    }
+
+    /// Ctrl+L copies the links of the selected issues and does not move focus like
+    /// plain `l`; with nothing selected, the focused one.
+    #[test]
+    fn ctrl_l_copies_link() {
+        let (mut a, _rt) = app(&["A", "B", "C"]);
+        for it in &mut a.project.as_mut().unwrap().items {
+            it.url = Some(format!("https://jira.example.com/browse/{}", it.id));
+        }
+        a.focus = Focus::List;
+        let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        a.on_key(ctrl_l);
+        assert_eq!(a.focus, Focus::List);
+        let (text, html) = a.last_copy.take().unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(html.unwrap().contains("<a href="));
+        a.selected.extend(["A".to_string(), "C".to_string()]);
+        a.on_key(ctrl_l);
+        let (text, _) = a.last_copy.take().unwrap();
+        assert_eq!(text, "https://jira.example.com/browse/A\nhttps://jira.example.com/browse/C");
+    }
 
     fn item(id: &str) -> Item {
         Item {

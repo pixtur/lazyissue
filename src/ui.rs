@@ -2067,6 +2067,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("E", "Edit title & description in $EDITOR"),
         ("C", "Copy as markdown (incl. loaded comments)"),
         ("y  o", "Copy URL / open in browser"),
+        ("ctrl-l", "Copy link (URL; rich text: id + title as link)"),
         ("u", "Undo last action"),
         ("d (sidebar)", "On a milestone: mark as done / reopen"),
         ("n (sidebar)", "In Milestones: create a new milestone"),

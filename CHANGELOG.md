@@ -6,6 +6,13 @@ All notable changes to lazyissue. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Copy link (`Ctrl+L`):** like `y`, copies the URL of the focused or selected issues
+  (GitHub issue, Jira `/browse/PROJ-123`), one per line. Both keys now also put an HTML
+  form on the clipboard, so apps that paste rich text show `PROJ-123 Title` as a link.
+  Over OSC 52 (no system clipboard) only the plain URLs arrive.
+
 ### Changed
 
 - **Missing token scope:** when GitHub refuses a request because the token lacks a scope

@@ -470,7 +470,7 @@ Press **`?`** in the app for the same list.
 | `E` | Edit title + description in `$VISUAL` / `$EDITOR` |
 | `c` | Write a comment |
 | `C` | Copy as markdown (title, link, fields, description, loaded comments), handy for pasting into a chat with an AI |
-| `y` | Copy the issue URL |
+| `y` / `Ctrl+L` | Copy the issue URL (one line per selected issue). Apps that paste rich text (mail, chat, docs) get `PROJ-123 Title` as a link instead |
 | `o` | Open in the browser |
 | `u` | Undo the last action |
 | `R` | Refresh from GitHub |
