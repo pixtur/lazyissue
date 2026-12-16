@@ -235,10 +235,15 @@ otherwise it tells you where the issue landed. At most 3 issues at once. lazyiss
 deletes issues: one created by mistake has to be closed or deleted in Jira.
 
 With `status` allowed, existing issues move between columns, too: `s` lists the board's
-columns, `d` moves into the first *done* column (board order; else the first *closed* one).
-Each move is one of Jira's own transitions, checked like any write. A transition whose
-screen requires a field (e.g. a resolution) is refused with its name, nothing sent; so is
-`x` (not planned needs a resolution). `u` moves the issue back.
+columns, `d` moves into the first *done* column (board order; else the first *closed* one),
+`x` into the first *closed* column. The columns are found by their role (from
+`[jira.board.columns]` or Jira's status category), never by name. Right before sending,
+lazyissue asks Jira which transitions the issue has now and uses the one that leads into
+that column (its first status it can reach directly); if none does, the move is refused
+with a message, nothing sent. A transition whose screen requires a field (e.g. a
+resolution) is refused with its name, too. More than 3 issues at once ask first. `u`
+moves the issue back, with another transition and the same checks (the workflow must
+allow the way back).
 
 Before sending, lazyissue checks again that the issue is still inside the `scope` and that
 nobody changed it in Jira since it was loaded. It writes the old and new value to a journal
@@ -454,7 +459,7 @@ Press **`?`** in the app for the same list.
 |---|---|
 | `d` | Mark as done (close as completed + Status *Done*); again: reopen |
 | `D` | Pick a milestone, then mark as done |
-| `x` | Close as not planned (+ Status *Closed*); again: reopen |
+| `x` | Close as not planned (+ Status *Closed*); again: reopen. Jira: into the first *closed* column |
 | `m` | Set milestone (popup). `→`/`Tab` opens a second column with that milestone's groups: pick one (`j`/`k` or its digit) to land at the top of that group; `←` goes back. The default *keep position* only changes the milestone |
 | `M` / `>` | Move to the next open milestone |
 | `<` | Move to the previous open milestone |

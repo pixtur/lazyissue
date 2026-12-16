@@ -17,6 +17,12 @@ All notable changes to lazyissue. The format follows
 
 ### Changed
 
+- **Jira: `x` closes existing issues.** With `status` in the write allowlist, `x` moves the
+  selected issues into the board's first *closed* column (by role, not by name) with one of
+  Jira's own transitions, loaded right before sending; `u` moves them back. Before, `x`
+  only explained that a resolution was needed. A transition whose screen requires a field
+  is still refused with its name, nothing sent.
+
 - **Missing token scope:** when GitHub refuses a request because the token lacks a scope
   (e.g. `read:project`), the load screen shows one short message with the fix
   (`gh auth refresh -h github.com -s read:project,project`) instead of GitHub's long error,

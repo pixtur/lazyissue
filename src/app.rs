@@ -2337,42 +2337,59 @@ impl App {
         self.project.as_ref().is_some_and(|p| p.status_field.is_none() && !p.columns.is_empty())
     }
 
-    /// The column `d` moves to: in the board's order, the first with the role done,
-    /// else the first with the role closed.
-    pub fn done_column(&self) -> Option<String> {
+    /// The first column (board order, never *Off board*) with one of the roles, tried
+    /// in the order given.
+    fn column_with_role(&self, roles: &[Role]) -> Option<String> {
         let p = self.project.as_ref()?;
         let role = |n: &String| p.columns.iter().find(|c| &c.name == n).map(|c| c.role);
         let order: Vec<&String> = if p.board_order.is_empty() { p.columns.iter().map(|c| &c.name).collect() } else { p.board_order.iter().collect() };
-        [Role::Done, Role::Closed]
+        roles
             .iter()
             .find_map(|want| order.iter().find(|n| role(n) == Some(*want) && n.as_str() != crate::jira::OFF_BOARD))
             .map(|n| n.to_string())
     }
 
-    /// `d` / `x` on a board: done = into the done column; not planned needs a
-    /// resolution, which lazyissue can't set yet.
+    /// The column `d` moves to: in the board's order, the first with the role done,
+    /// else the first with the role closed.
+    pub fn done_column(&self) -> Option<String> {
+        self.column_with_role(&[Role::Done, Role::Closed])
+    }
+
+    /// The column `x` moves to: in the board's order, the first with the role closed.
+    pub fn closed_column(&self) -> Option<String> {
+        self.column_with_role(&[Role::Closed])
+    }
+
+    /// `d` / `x` on a board: done = into the done column, not planned = into the
+    /// closed column, each found by role (config or status category), never by name.
+    /// The backend picks one of Jira's own transitions; one whose screen asks for a
+    /// field (e.g. a resolution) is refused there, nothing sent.
     fn resolve_on_board(&mut self, not_planned: bool) {
-        if not_planned {
-            return self.info("Not planned needs a resolution in Jira, which lazyissue can't set yet; use s to pick a column");
-        }
-        let Some(done) = self.done_column() else { return self.info("The board has no done or closed column") };
+        let target = if not_planned { self.closed_column() } else { self.done_column() };
+        let Some(to) = target else {
+            return self.info(if not_planned { "The board has no closed column; s picks another" } else { "The board has no done or closed column" });
+        };
         let targets = self.targets();
         let Some(p) = &self.project else { return };
+        // already there: closed counts for d and x, done only for d
         let finished = |i: &Item| {
-            p.columns.iter().find(|c| Some(&c.name) == i.status.as_ref()).is_some_and(|c| matches!(c.role, Role::Done | Role::Closed))
+            p.columns
+                .iter()
+                .find(|c| Some(&c.name) == i.status.as_ref())
+                .is_some_and(|c| c.role == Role::Closed || (!not_planned && c.role == Role::Done))
         };
         let changes: Vec<Change> = p
             .items
             .iter()
             .filter(|i| targets.contains(&i.id) && !finished(i))
-            .map(|i| Change::Status { item: i.id.clone(), to: Some(done.clone()) })
+            .map(|i| Change::Status { item: i.id.clone(), to: Some(to.clone()) })
             .collect();
         if changes.is_empty() {
-            return self.info("Already done; s picks another column");
+            return self.info(if not_planned { "Already closed; s picks another column" } else { "Already done; s picks another column" });
         }
         let subject = self.subject(&targets);
         if self.apply_group(changes, true) > 0 {
-            self.info(format!("Moving {subject} to {done}"));
+            self.info(format!("Moving {subject} to {to}"));
         }
     }
 
@@ -4299,15 +4316,14 @@ impl App {
                 KeyCode::Char('t') if plain => Some("labels"),
                 KeyCode::Char('a' | 'A') if plain => Some("assignee"),
                 KeyCode::Char('s' | 'd') if plain && self.focus == Focus::List => Some("status"),
+                // on a board, x moves into the closed column (on a separator it deletes it)
+                KeyCode::Char('x') if plain && self.focus == Focus::List && self.board_columns() && self.focused_sep().is_none() => Some("status"),
                 _ => None,
             };
             if let Some(field) = field {
                 if let Err(e) = self.may_write(field) {
                     return self.info(e);
                 }
-            } else if k.code == KeyCode::Char('x') && plain && self.focus == Focus::List && self.board_columns() {
-                // on a board, x only explains why it can't (a resolution is needed)
-                return self.resolve(true);
             } else if k.code == KeyCode::Char('n') && plain {
                 if let Err(e) = self.backend.check_write("", "create") {
                     return self.info(e);
@@ -6006,8 +6022,8 @@ mod tests {
         assert!(a.message.as_ref().unwrap().0.contains("another status"));
     }
 
-    /// A board (Jira): `d` moves into the first done column (board order), `s` offers
-    /// the columns, `x` explains why it can't; status writes obey the allowlist.
+    /// A board (Jira): `d` moves into the first done column (board order), `x` into
+    /// the first closed one, `s` offers the columns; status writes obey the allowlist.
     #[test]
     fn board_status_moves_by_transition() {
         let (mut a, _rt) = app(&["A", "B", "C"]);
@@ -6068,10 +6084,22 @@ mod tests {
         assert_eq!(st(&a, "A").as_deref(), Some("Doing"));
         assert_eq!(a.focused_id().as_deref(), Some("A"), "undo follows it back");
         assert_eq!(sent_ops().len(), 1);
-        // x: needs a resolution, refused with a message
+        // x: into the first closed column, one transition; undo moves it back
+        assert_eq!(a.closed_column().as_deref(), Some("Gone"));
         a.on_key(k('x'));
-        assert!(sent_ops().is_empty());
-        assert!(a.message.as_ref().unwrap().0.contains("resolution"), "{:?}", a.message);
+        let ops = sent_ops();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert!(ops[0].contains("Transition") && ops[0].contains("PROJ-1") && ops[0].contains("Gone"), "{ops:?}");
+        assert_eq!(st(&a, "A").as_deref(), Some("Gone"));
+        assert!(a.project.as_ref().unwrap().items.iter().find(|i| i.id == "A").unwrap().closed, "closed follows the role");
+        // (closed issues are hidden by the Open filter: selected instead of focused)
+        a.selected.insert("A".into());
+        a.on_key(k('x'));
+        assert!(sent_ops().is_empty(), "already closed");
+        a.selected.clear();
+        a.on_key(k('u'));
+        assert_eq!(st(&a, "A").as_deref(), Some("Doing"));
+        assert_eq!(sent_ops().len(), 1);
         // s: the board's columns
         focus(&mut a, "B");
         a.on_key(k('s'));
@@ -6084,6 +6112,109 @@ mod tests {
         assert!(sent_ops().is_empty());
         assert_eq!(st(&a, "C").as_deref(), Some("Doing"));
         assert!(a.message.as_ref().unwrap().0.contains("PROJ-3"));
+    }
+
+    /// Project 2 (made up, other columns and board order): `d` / `x` follow the roles,
+    /// not names; four issues at once ask first; without `status` on the allowlist
+    /// `x` changes nothing; a board without a closed column refuses `x`.
+    #[test]
+    fn board_done_and_not_planned_follow_roles() {
+        let (mut a, _rt) = app(&["A", "B", "C", "D", "E"]);
+        let keys = ["OPS-11", "OPS-12", "OPS-13", "OPS-14", "OPS-15"];
+        let jira = |fields: &[&str]| {
+            let cfg = crate::config::JiraConfig {
+                url: "https://jira.example.com".into(),
+                scope: "project = OPS".into(),
+                fields: Default::default(),
+                create: Default::default(),
+                board: None,
+                writes: crate::config::JiraWrites {
+                    enabled: true,
+                    issues: vec!["*".into()],
+                    fields: fields.iter().map(|f| f.to_string()).collect(),
+                    per_minute: 100,
+                    ..Default::default()
+                },
+            };
+            crate::jira::Jira::new(cfg, "t".into())
+        };
+        let b = jira(&["status"]);
+        a.read_only = b.read_only();
+        a.backend = Arc::new(b);
+        let p = a.project.as_mut().unwrap();
+        p.status_field = None;
+        p.columns = vec![
+            Column { name: "Building".into(), role: Role::Active },
+            Column { name: "Verify".into(), role: Role::Done },
+            Column { name: "Queued".into(), role: Role::Muted },
+            Column { name: "Archived".into(), role: Role::Closed },
+            Column { name: crate::jira::OFF_BOARD.into(), role: Role::Closed },
+        ];
+        // the closed column comes before the done column on this board
+        p.board_order = ["Queued", "Building", "Archived", "Verify", crate::jira::OFF_BOARD].map(String::from).to_vec();
+        for (it, key) in p.items.iter_mut().zip(keys) {
+            it.content_id = Some(key.into());
+            it.key = Some(key.into());
+            it.status = Some("Building".into());
+        }
+        a.cursors.clear();
+        a.focus = Focus::List;
+        assert_eq!(a.done_column().as_deref(), Some("Verify"), "done before closed");
+        assert_eq!(a.closed_column().as_deref(), Some("Archived"), "never Off board");
+        sent_ops();
+        let k = |c: char| KeyEvent::from(KeyCode::Char(c));
+        let st = |a: &App, id: &str| a.project.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().status.clone();
+        // x on four selected issues: asks first, naming them; "y" sends one transition each
+        for id in ["A", "B", "C", "D"] {
+            a.selected.insert(id.into());
+        }
+        a.on_key(k('x'));
+        let q = a.confirm.as_ref().expect("asks first").0.clone();
+        assert!(q.contains("4 issues") && q.contains("OPS-11") && q.contains("OPS-14"), "{q}");
+        assert!(sent_ops().is_empty());
+        assert_eq!(st(&a, "A").as_deref(), Some("Building"), "nothing changes before the answer");
+        a.on_key(k('y'));
+        let ops = sent_ops();
+        assert_eq!(ops.len(), 4, "{ops:?}");
+        assert!(ops.iter().all(|o| o.contains("Transition") && o.contains("Archived")), "{ops:?}");
+        // undo: four transitions back, asked again
+        a.selected.clear();
+        a.on_key(k('u'));
+        if a.confirm.is_some() {
+            a.on_key(k('y'));
+        }
+        assert_eq!(st(&a, "D").as_deref(), Some("Building"));
+        assert_eq!(sent_ops().len(), 4);
+        // d on a closed issue: already finished
+        focus(&mut a, "E");
+        a.on_key(k('x'));
+        assert_eq!(sent_ops().len(), 1);
+        // (closed issues are hidden by the Open filter: selected instead of focused)
+        a.selected.insert("E".into());
+        a.on_key(k('d'));
+        assert!(sent_ops().is_empty(), "closed counts as done");
+        a.selected.clear();
+        // without status on the field allowlist: x changes nothing, sends nothing
+        let b = jira(&["title"]);
+        a.read_only = b.read_only();
+        a.backend = Arc::new(b);
+        focus(&mut a, "A");
+        a.on_key(k('x'));
+        assert!(sent_ops().is_empty());
+        assert_eq!(st(&a, "A").as_deref(), Some("Building"));
+        assert!(a.message.as_ref().unwrap().0.contains("status is not on the write allowlist"), "{:?}", a.message);
+        // a board without a closed column (Off board doesn't count): x refuses
+        let b = jira(&["status"]);
+        a.read_only = b.read_only();
+        a.backend = Arc::new(b);
+        let p = a.project.as_mut().unwrap();
+        p.columns.retain(|c| c.name != "Archived");
+        p.board_order.retain(|c| c != "Archived");
+        assert_eq!(a.closed_column(), None);
+        focus(&mut a, "A");
+        a.on_key(k('x'));
+        assert!(sent_ops().is_empty());
+        assert!(a.message.as_ref().unwrap().0.contains("no closed column"), "{:?}", a.message);
     }
 
     /// Jira with rank writes: J/K on allowlisted issues send Move ops; others are refused

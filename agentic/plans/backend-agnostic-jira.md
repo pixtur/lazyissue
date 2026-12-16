@@ -1,6 +1,6 @@
 # Plan: backend-agnostic lazyissue, with Jira as the second backend
 
-Status: **Stage 0 done**, accepted · **Stage 1 done** (title writes, tested live) · **Stage 2 done** (rank, tested live) · **Stage 3 built** (milestone + paired version, labels) · next: the user tests it, then Stage 4 · last updated 2026-12-11
+Status: **Stage 0 done**, accepted · **Stage 1 done** (title writes, tested live) · **Stage 2 done** (rank, tested live) · **Stage 3 built** (milestone + paired version, labels) · **Stage 5 built** (status transitions: `s`, `d`, `x`, undo) · next: the user tests it · last updated 2026-12-17
 
 ## Goal
 
@@ -305,10 +305,23 @@ first status, often in a backlog column, so it left the section it was created i
       a load, and replaces the placeholder; the message names the section it landed in.
 - [x] Live read-only check: the transitions into the active columns exist (Backlog →
       To Do among them).
-- [ ] `d` / `x` and the status panel for existing issues: [#11](https://github.com/pixtur/lazyissue/issues/11). Load transitions
-      per issue (`/transitions`); never guess a transition id.
-- [ ] Transitions that need a screen or a required field (e.g. resolution): today they
-      fail with Jira's message; first refuse with a clear one: [#12](https://github.com/pixtur/lazyissue/issues/12).
+- [x] Existing issues ([#11](https://github.com/pixtur/lazyissue/issues/11)): `s` (the board's
+      columns) and `d` (first *done* column, board order, else first *closed*) since
+      v0.2.0; `x` (first *closed* column; never *Off board*) since 2026-12-17. Columns by
+      role only (`App::done_column` / `closed_column`). Each move is a `Change::Status` →
+      `RemoteOp::Transition` → `write_transition` with every guard (allowlist, scope +
+      unchanged, limits, journal with old and new status, dry run, only the transition id
+      sent, read back); transitions loaded per issue right before sending; no direct way
+      → refused, nothing sent. More than 3 issues ask first. Undo = a transition back,
+      same guards. Tested with two made-up boards (different columns and order; the
+      closed column before the done one in the second). The status panel in the sidebar
+      stays a filter.
+- [ ] Tested by the user: `x` and `d` as dry run, then live on the test ticket, and undo.
+- Decided (2026-12-17): `x` means "into the closed column", not "a resolution". Workflows
+  whose way to *closed* asks for a resolution are refused until #12.
+- [x] Transitions that need a screen or a required field (e.g. resolution) are refused
+      before sending, naming the field (`required_fields`, `expand=transitions.fields`).
+- [ ] Filling in simple required fields (e.g. a default resolution): [#12](https://github.com/pixtur/lazyissue/issues/12).
 
 ### Stage 6: descriptions (markdown → wiki markup)
 
@@ -330,5 +343,6 @@ first status, often in a backlog column, so it left the section it was created i
 - Will Jira **Cloud** be needed at all? If so: basic auth with email and token, ADF text,
   and `/rest/api/3/search/jql` paging.
 - Refresh: reload everything (fine for a few thousand issues), or only what changed (`updated >= …`)?
-- Undo for Jira: replaying the old value works for fields and Rank. For transitions it
-  may not, because the workflow may not allow going back.
+- Undo for Jira: replaying the old value works for fields and Rank. For transitions it is
+  a transition back; when the workflow has no direct way back, it is refused (nothing
+  sent) and the queue stops like after any error.
