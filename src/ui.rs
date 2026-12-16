@@ -171,13 +171,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 fn draw_loading(f: &mut Frame, area: Rect, app: &App) {
     let ic = icons();
     let text = match &app.load_error {
-        Some(e) => vec![
-            Line::styled(format!("{} Could not load {}", ic.app, app.name), fg(RED).bold()),
-            Line::raw(""),
-            Line::styled(e.clone(), fg(SUBTEXT)),
-            Line::raw(""),
-            Line::styled("r retry · q quit", fg(OVERLAY0)),
-        ],
+        Some(e) => {
+            let mut t = vec![
+                Line::styled(format!("{} Could not load {}", ic.app, app.name), fg(RED).bold()),
+                Line::raw(""),
+            ];
+            t.extend(e.lines().map(|l| Line::styled(l.to_string(), fg(SUBTEXT))));
+            t.extend([Line::raw(""), Line::styled("r retry · q quit", fg(OVERLAY0))]);
+            t
+        }
         None => vec![Line::styled(
             format!("{} Loading {} …", ic.app, app.name),
             fg(BLUE).bold(),
@@ -2050,7 +2052,8 @@ fn draw_toast(f: &mut Frame, area: Rect, app: &App) {
     let Some((msg, err, _)) = &app.message else { return };
     let (icon, color) = if *err { ("✗", RED) } else { ("✓", GREEN) };
     let max_w = area.width.saturating_sub(4).min(70) as usize;
-    let text = trunc(msg, max_w.saturating_sub(6));
+    // one line: the first of a longer message (the load screen shows all of it)
+    let text = trunc(msg.lines().next().unwrap_or(""), max_w.saturating_sub(6));
     let w = (text.width() + 6) as u16;
     if area.height < 4 || w > area.width {
         return;

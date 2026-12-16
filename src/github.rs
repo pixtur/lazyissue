@@ -182,8 +182,7 @@ impl Client {
         let status = resp.status();
         let v: Value = resp.json().await.context("invalid response from GitHub")?;
         if let Some(errs) = v.get("errors").and_then(|e| e.as_array()) {
-            let msg: Vec<String> = errs.iter().filter_map(|e| s(e, "message")).collect();
-            bail!("GitHub: {}", msg.join("; "));
+            bail!("{}", graphql_error(errs));
         }
         if !status.is_success() {
             bail!("GitHub HTTP {}: {}", status, v);
@@ -599,9 +598,73 @@ impl Backend for GitHub {
     }
 }
 
+/// The message for GraphQL errors. A missing token scope (`INSUFFICIENT_SCOPES`, one
+/// error per field) becomes one short message with the command that adds the scopes.
+fn graphql_error(errs: &[Value]) -> String {
+    let scoped: Vec<&str> = errs
+        .iter()
+        .filter(|e| e["type"].as_str() == Some("INSUFFICIENT_SCOPES"))
+        .filter_map(|e| e["message"].as_str())
+        .collect();
+    if scoped.is_empty() {
+        let msg: Vec<String> = errs.iter().filter_map(|e| s(e, "message")).collect();
+        return format!("GitHub: {}", msg.join("; "));
+    }
+    // "… requires one of the following scopes: ['read:project'], but …": the first of each
+    let mut need: Vec<String> = Vec::new();
+    for m in scoped {
+        let first = m
+            .split_once("following scopes: [")
+            .and_then(|(_, r)| r.split(']').next())
+            .and_then(|l| l.split(',').next())
+            .map(|x| x.trim().trim_matches('\'').to_string());
+        if let Some(x) = first.filter(|x| !x.is_empty()) {
+            if !need.contains(&x) {
+                need.push(x);
+            }
+        }
+    }
+    // read:project only reads; lazyissue also edits the project
+    if need.iter().any(|x| x == "read:project") && !need.iter().any(|x| x == "project") {
+        need.push("project".into());
+    }
+    if need.is_empty() {
+        need = vec!["read:project".into(), "project".into()];
+    }
+    format!(
+        "The GitHub token is missing the scope {}.\n\
+         With the GitHub CLI: gh auth refresh -h github.com -s {}\n\
+         With $GITHUB_TOKEN or $GH_TOKEN: add it at https://github.com/settings/tokens",
+        need.join(", "),
+        need.join(","),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing scope (GitHub sends one error per field) becomes one message with the
+    /// command that fixes it; other errors stay GitHub's own text.
+    #[test]
+    fn missing_scope_error_names_the_fix() {
+        let field = |f: &str| {
+            json!({
+                "type": "INSUFFICIENT_SCOPES",
+                "message": format!("Your token has not been granted the required scopes to execute this query. The '{f}' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'read:org', 'repo'] scopes.")
+            })
+        };
+        let m = graphql_error(&[field("id"), field("title")]);
+        assert!(m.contains("gh auth refresh -h github.com -s read:project,project"), "{m}");
+        assert_eq!(m.matches("read:project").count(), 2, "named once in the text, once in the command: {m}");
+
+        // a write with a read-only token: project only
+        let write = json!({ "type": "INSUFFICIENT_SCOPES", "message": "The 'updateProjectV2ItemPosition' field requires one of the following scopes: ['project'], but …" });
+        assert!(graphql_error(&[write]).contains("-s project\n"));
+
+        let other = json!({ "type": "NOT_FOUND", "message": "Could not resolve to a User with the login of 'example-org'." });
+        assert_eq!(graphql_error(&[other]), "GitHub: Could not resolve to a User with the login of 'example-org'.");
+    }
 
     /// A made-up setup answer: the repository's linked project first, the owner's own
     /// after it, closed ones left out; a user works like an organization.

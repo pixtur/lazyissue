@@ -6,6 +6,13 @@ All notable changes to lazyissue. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Missing token scope:** when GitHub refuses a request because the token lacks a scope
+  (e.g. `read:project`), the load screen shows one short message with the fix
+  (`gh auth refresh -h github.com -s read:project,project`) instead of GitHub's long error,
+  repeated once per field.
+
 ## [0.2.0] - 2026-12-14
 
 ### Changed
