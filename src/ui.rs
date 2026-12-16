@@ -431,6 +431,8 @@ struct RowCtx {
     /// the focused issue (emphasized: bar, bold title, bright number)
     cursor: Option<String>,
     list_focused: bool,
+    /// width of the title column (longer titles end in a fade and `…`)
+    title_w: usize,
 }
 
 /// Person colors: calm, distinct on the dark background.
@@ -454,7 +456,7 @@ impl RowCtx {
         let mut prefixes = p.into_iter().flat_map(|p| p.items.iter()).filter_map(|i| i.key.as_deref()?.rsplit_once('-').map(|x| x.0));
         let first = prefixes.next();
         let number_only = first.is_some() && prefixes.all(|x| Some(x) == first);
-        RowCtx { cols, people, number_only, cursor: app.focused_id(), list_focused: app.focus == Focus::List }
+        RowCtx { cols, people, number_only, cursor: app.focused_id(), list_focused: app.focus == Focus::List, title_w: usize::MAX }
     }
 
     fn key_text(&self, it: &Item) -> String {
@@ -518,8 +520,9 @@ fn priority_mark(app: &App, it: &Item) -> (&'static str, Color) {
     }
 }
 
-/// One issue row of the list table.
-fn item_row(app: &App, it: &Item, ctx: &RowCtx) -> Row<'static> {
+/// One issue row of the list table. `bg`: the row's background when the caller paints
+/// one (cursor, glow); otherwise the selection tint or the list background.
+fn item_row(app: &App, it: &Item, ctx: &RowCtx, bg: Option<Color>) -> Row<'static> {
     use crate::config::ListColumn as C;
     let ic = icons();
     let is_sel = app.selected.contains(&it.id);
@@ -538,6 +541,7 @@ fn item_row(app: &App, it: &Item, ctx: &RowCtx) -> Row<'static> {
     } else {
         Span::raw(" ")
     };
+    let row_bg = bg.unwrap_or(if is_sel { blend(YELLOW, BASE, SELECT_TINT) } else { BASE });
     let mut cells = vec![Cell::from(mark)];
     for &c in &ctx.cols {
         cells.push(match c {
@@ -571,7 +575,7 @@ fn item_row(app: &App, it: &Item, ctx: &RowCtx) -> Row<'static> {
                     None => title,
                 };
                 spans.extend(highlight(&rest, &app.search, base));
-                Cell::from(Line::from(spans))
+                Cell::from(Line::from(fade_trunc(spans, ctx.title_w, row_bg)))
             }
             C::Assignee => Cell::from(match it.assignees.first().and_then(|a| Some((a, ctx.people.get(a)?))) {
                 Some((a, s)) => {
@@ -615,6 +619,58 @@ fn item_row(app: &App, it: &Item, ctx: &RowCtx) -> Row<'static> {
     } else {
         Row::new(cells)
     }
+}
+
+/// Cells at the end of a cut-off title that fade toward the background.
+const FADE_CELLS: usize = 4;
+
+/// Cut `spans` to `max` display cells. A cut line ends in `…`, and the last few cells
+/// before it fade from their color toward the background (`bg`, or a span's own
+/// background such as a search mark). Lines that fit are returned unchanged.
+fn fade_trunc(spans: Vec<Span<'static>>, max: usize, bg: Color) -> Vec<Span<'static>> {
+    use unicode_width::UnicodeWidthChar;
+    let total: usize = spans.iter().map(|s| s.content.width()).sum();
+    if max == 0 {
+        return Vec::new();
+    }
+    if total <= max {
+        return spans;
+    }
+    // whole characters, leaving one cell for the ellipsis
+    let keep = max - 1;
+    let mut chars: Vec<(char, usize, Style)> = Vec::new();
+    let mut w = 0;
+    'outer: for s in &spans {
+        for ch in s.content.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if w + cw > keep {
+                break 'outer;
+            }
+            chars.push((ch, cw, s.style));
+            w += cw;
+        }
+    }
+    // short columns fade less, so most of the title stays readable
+    let n = FADE_CELLS.min(w / 3);
+    // k: share of the original color left (1 = unchanged, 0 = background)
+    let faded = |style: Style, k: f32| style.fg(blend(style.fg.unwrap_or(TEXT), style.bg.unwrap_or(bg), k));
+    // the ellipsis: the color of the last character kept, half faded, on the row background
+    let last = chars.last().map_or(spans[0].style, |c| c.2);
+    let ell = faded(Style { bg: None, ..last }, 0.5);
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut at = 0;
+    for (ch, cw, style) in chars {
+        // cells from this character's start to the cut
+        let d = w - at;
+        at += cw;
+        let style = if d <= n { faded(style, d as f32 / (n + 1) as f32) } else { style };
+        match out.last_mut() {
+            Some(s) if s.style == style => s.content.to_mut().push(ch),
+            _ => out.push(Span::styled(ch.to_string(), style)),
+        }
+    }
+    out.push(Span::styled("…", ell));
+    out
 }
 
 /// Background tint of selected rows (share of YELLOW over BASE).
@@ -816,7 +872,7 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     }
 
     let show_ms = app.filter_of(Focus::Milestones) == Filt::Any;
-    let ctx = RowCtx::new(app, show_ms);
+    let mut ctx = RowCtx::new(app, show_ms);
     let p = app.project.as_ref().unwrap();
     // Items currently gliding (drawn on top later; their slot stays empty).
     let anim_t = app
@@ -839,31 +895,40 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     // the cursor row's background is its row style: the table's highlight style would be
     // painted over the search marks
     let cur_bg = Style::default().bg(cursor_bg(app, focused));
+    // the cursor row after a wheel scroll: tinted over the table below
+    let free_bg = if focused { SURFACE0 } else { Color::Rgb(0x28, 0x28, 0x3a) };
+    let free_cur = |k: usize| (free && k == app.list_cursor).then_some(free_bg);
+    // the title column's width, where long titles are cut with a fade
+    let widths = ctx.widths(app, table_area.width);
+    if let Some(t) = ctx.cols.iter().position(|&c| c == crate::config::ListColumn::Title) {
+        let cols = Layout::horizontal(widths.clone()).spacing(1).split(Rect::new(0, 0, table_area.width, 1));
+        ctx.title_w = cols.get(t + 1).map_or(usize::MAX, |r| r.width as usize);
+    }
+    let ctx = ctx;
     let rows: Vec<Row> = vis
         .iter()
         .enumerate()
-        .map(|(k, &r)| (!free && k == app.list_cursor, r))
-        .map(|(is_cur, r)| match r {
-            RowRef::Item(i) if is_cur && !flying.iter().any(|(id, _)| *id == p.items[i].id) => item_row(app, &p.items[i], &ctx).style(cur_bg),
-            RowRef::Extra(i) if is_cur => item_row(app, &p.items[i], &ctx).style(cur_bg.add_modifier(Modifier::DIM)),
-            RowRef::Item(i) if !flying.iter().any(|(id, _)| *id == p.items[i].id) => {
-                let row = item_row(app, &p.items[i], &ctx);
-                match landed {
-                    Some((k, ids)) if ids.iter().any(|(id, _)| *id == p.items[i].id) => {
-                        row.style(Style::default().bg(blend(LAVENDER, BASE, MOVE_GLOW * k)))
-                    }
-                    _ => row,
-                }
+        .map(|(k, &r)| (k, !free && k == app.list_cursor, r))
+        .map(|(k_row, is_cur, r)| match r {
+            RowRef::Item(i) if is_cur && !flying.iter().any(|(id, _)| *id == p.items[i].id) => {
+                item_row(app, &p.items[i], &ctx, cur_bg.bg).style(cur_bg)
             }
+            RowRef::Extra(i) if is_cur => item_row(app, &p.items[i], &ctx, cur_bg.bg).style(cur_bg.add_modifier(Modifier::DIM)),
+            RowRef::Item(i) if !flying.iter().any(|(id, _)| *id == p.items[i].id) => match landed {
+                Some((k, ids)) if ids.iter().any(|(id, _)| *id == p.items[i].id) => {
+                    let bg = blend(LAVENDER, BASE, MOVE_GLOW * k);
+                    item_row(app, &p.items[i], &ctx, Some(bg)).style(Style::default().bg(bg))
+                }
+                _ => item_row(app, &p.items[i], &ctx, free_cur(k_row)),
+            },
             // search match outside the filters: dimmed a little
-            RowRef::Extra(i) => item_row(app, &p.items[i], &ctx).style(Style::default().add_modifier(Modifier::DIM)),
+            RowRef::Extra(i) => item_row(app, &p.items[i], &ctx, free_cur(k_row)).style(Style::default().add_modifier(Modifier::DIM)),
             // separators, section headers: drawn on top later, the cursor tint below them
             _ if is_cur => Row::new(vec![Cell::from("")]).style(cur_bg),
             _ => Row::new(vec![Cell::from("")]),
         })
         .collect();
 
-    let widths = ctx.widths(app, table_area.width);
     let table = Table::new(rows, widths.clone()).column_spacing(1);
     if !free {
         app.list_free = None;
@@ -876,8 +941,7 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     app.list_offset = st.offset();
     if free && app.list_cursor >= app.list_offset && app.list_cursor < app.list_offset + table_area.height as usize {
         let y = table_area.y + (app.list_cursor - app.list_offset) as u16;
-        let bg = if focused { SURFACE0 } else { Color::Rgb(0x28, 0x28, 0x3a) };
-        f.buffer_mut().set_style(Rect { y, height: 1, ..table_area }, Style::default().bg(bg));
+        f.buffer_mut().set_style(Rect { y, height: 1, ..table_area }, Style::default().bg(free_bg));
     }
     // Rows changed from outside (another person, another tool): a fading glow.
     if let Some(p) = app.project.as_ref() {
@@ -909,7 +973,7 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
             let r = Rect { y: table_area.y + y as u16, height: 1, ..table_area };
             f.render_widget(Clear, r);
             f.render_widget(
-                Table::new(vec![item_row(app, it, &ctx)], widths.clone())
+                Table::new(vec![item_row(app, it, &ctx, Some(blend(LAVENDER, BASE, MOVE_GLOW)))], widths.clone())
                     .column_spacing(1)
                     .style(Style::default().bg(blend(LAVENDER, BASE, MOVE_GLOW))),
                 r,
@@ -2565,4 +2629,124 @@ fn type_col(app: &App, name: &str) -> Color {
         .as_ref()
         .and_then(|p| p.issue_types.iter().find(|t| t.name == name))
         .map_or(SUBTEXT, |t| type_color(&t.color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    fn width(spans: &[Span]) -> usize {
+        spans.iter().map(|s| s.content.width()).sum()
+    }
+
+    /// The foreground of each display cell's character, in order.
+    fn colors(spans: &[Span]) -> Vec<(char, Color)> {
+        spans.iter().flat_map(|s| s.content.chars().map(move |c| (c, s.style.fg.unwrap()))).collect()
+    }
+
+    fn dist(a: Color, b: Color) -> i32 {
+        match (a, b) {
+            (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+                (r1 as i32 - r2 as i32).abs() + (g1 as i32 - g2 as i32).abs() + (b1 as i32 - b2 as i32).abs()
+            }
+            _ => panic!("rgb expected"),
+        }
+    }
+
+    #[test]
+    fn fitting_title_is_unchanged() {
+        let spans = vec![Span::styled("Fix login", fg(TEXT))];
+        let out = fade_trunc(spans.clone(), 9, BASE);
+        assert_eq!(out, spans);
+        assert_eq!(fade_trunc(spans.clone(), 40, SURFACE0), spans);
+    }
+
+    #[test]
+    fn cut_title_fades_toward_the_background_and_ends_in_ellipsis() {
+        let out = fade_trunc(vec![Span::styled("Crash when saving a large project file", fg(TEXT))], 20, BASE);
+        assert_eq!(width(&out), 20);
+        assert_eq!(text(&out), "Crash when saving a…");
+        let c = colors(&out);
+        // the start keeps its color
+        assert!(c[..15].iter().all(|&(_, col)| col == TEXT));
+        // the last four cells before the ellipsis get closer to the background, step by step
+        let fade: Vec<i32> = c[15..19].iter().map(|&(_, col)| dist(col, BASE)).collect();
+        assert!(fade.windows(2).all(|w| w[0] > w[1]), "{fade:?}");
+        assert!(fade[0] < dist(TEXT, BASE));
+        assert!(fade[3] > 0, "the last letter stays visible");
+        assert_eq!(c[19].0, '…');
+        assert_ne!(c[19].1, BASE);
+    }
+
+    #[test]
+    fn fade_follows_the_row_background() {
+        let title = || vec![Span::styled("Update the dependencies of the build", fg(YELLOW).bold())];
+        let tint = blend(YELLOW, BASE, SELECT_TINT);
+        let mut lasts = Vec::new();
+        for bg in [BASE, SURFACE0, tint] {
+            let out = fade_trunc(title(), 16, bg);
+            let c = colors(&out);
+            // the letter next to the cut keeps a fifth of its color, the rest is background
+            assert_eq!(c[14].1, blend(YELLOW, bg, 0.2));
+            assert_eq!(c[11].1, blend(YELLOW, bg, 0.8));
+            assert!(out.iter().all(|s| s.style.add_modifier.contains(Modifier::BOLD)));
+            lasts.push(c[14].1);
+        }
+        lasts.dedup();
+        assert_eq!(lasts.len(), 3);
+    }
+
+    #[test]
+    fn wide_characters_count_by_display_width() {
+        // 🚀 and the CJK letters take two cells each
+        let out = fade_trunc(vec![Span::styled("🚀 漢字の長いタイトル text", fg(TEXT))], 12, BASE);
+        assert_eq!(text(&out), "🚀 漢字の長…");
+        assert_eq!(width(&out), 12);
+        // a wide letter is faded as a whole, by where it starts (2 cells before the cut of 11)
+        assert_eq!(colors(&out)[5].1, blend(TEXT, BASE, 0.5));
+        // a wide char that would overflow is dropped, never split: one cell stays empty
+        let out = fade_trunc(vec![Span::styled("🚀 漢字の長いタイトル text", fg(TEXT))], 13, BASE);
+        assert_eq!(text(&out), "🚀 漢字の長…");
+        assert_eq!(width(&out), 12);
+        let out = fade_trunc(vec![Span::styled("漢字漢字漢字", fg(TEXT))], 6, BASE);
+        assert_eq!(text(&out), "漢字…");
+        assert_eq!(width(&out), 5);
+    }
+
+    #[test]
+    fn styled_prefix_and_search_marks_keep_their_parts() {
+        let mark = fg(TEXT).bg(search_mark_bg());
+        let spans = vec![
+            Span::styled("UI: ", fg(PREFIX_COLOR)),
+            Span::styled("sidebar ", fg(TEXT)),
+            Span::styled("scroll", mark),
+            Span::styled("s too far on resize", fg(TEXT)),
+        ];
+        let out = fade_trunc(spans, 16, BASE);
+        assert_eq!(text(&out), "UI: sidebar scr…");
+        assert_eq!(out[0], Span::styled("UI: ", fg(PREFIX_COLOR)));
+        // faded marked letters move toward the mark's background, not the row's
+        let last = out.iter().rev().nth(1).unwrap();
+        assert_eq!(last.style.bg, Some(search_mark_bg()));
+        assert!(dist(last.style.fg.unwrap(), search_mark_bg()) < dist(last.style.fg.unwrap(), BASE));
+        // the ellipsis sits on the row background
+        assert_eq!(out.last().unwrap().style.bg, None);
+    }
+
+    #[test]
+    fn narrow_columns_fade_less_and_never_overflow() {
+        for max in 1..8 {
+            let out = fade_trunc(vec![Span::styled("A very long title indeed", fg(TEXT))], max, BASE);
+            assert_eq!(width(&out), max, "max {max}");
+            assert!(text(&out).ends_with('…'));
+        }
+        // 5 cells: 4 letters kept, only one of them faded
+        let c = colors(&fade_trunc(vec![Span::styled("Abcdefgh", fg(TEXT))], 5, BASE));
+        assert_eq!(c.iter().filter(|&&(_, col)| col == TEXT).count(), 3);
+        assert!(fade_trunc(vec![Span::raw("abc")], 0, BASE).is_empty());
+    }
 }

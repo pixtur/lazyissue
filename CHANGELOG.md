@@ -12,6 +12,9 @@ All notable changes to lazyissue. The format follows
   (e.g. `read:project`), the load screen shows one short message with the fix
   (`gh auth refresh -h github.com -s read:project,project`) instead of GitHub's long error,
   repeated once per field.
+- **Cut-off titles fade out:** an issue title too long for the list no longer stops
+  abruptly. Its last few letters fade into the row's background (also on the cursor and
+  selected rows) and it ends in `…`.
 
 ### Fixed
 
