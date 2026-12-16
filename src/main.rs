@@ -2,6 +2,7 @@ mod app;
 mod attach;
 mod backend;
 mod cache;
+mod complete;
 mod config;
 mod github;
 mod jira;

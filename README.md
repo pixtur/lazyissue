@@ -553,6 +553,23 @@ code blocks peach, quotes dimmed, `<!-- comments -->` grey.
 Same keys as the description editor: `Enter` = new line, **`Ctrl+Enter`** (or `Alt+Enter`,
 `Ctrl+S`) = send, `Esc` = cancel, `Ctrl+E` = continue in your editor. ↑/↓ follow wrapped lines.
 
+### Completion: `@` people, `#` issues
+
+In the comment box, the description editor and the description of a new issue, typing
+`@` (at the start of a word) opens a list of people, `#` a list of issues. Typing on
+filters it; `↑` `↓` (or `Ctrl+P` `Ctrl+N`) pick, `Tab` or `Enter` inserts, `Esc` closes the
+list and leaves the text as typed.
+
+- **People** match by name or login. GitHub: the logins lazyissue has seen (assignees,
+  authors, loaded comments), inserted as `@login`. Jira: the people seen in the scope
+  (assignees, reporters, you), inserted as a mention of their login (`@jdoe`, sent as
+  `[~jdoe]`). A name two people share is listed but not inserted: lazyissue doesn't
+  guess whom you mean.
+- **Issues** of the loaded project match by number or key from the start (`#12` finds
+  `#12`, `#120`) or by a word of the title (`#crash`). Inserted as the full key:
+  `PROJ-123` for Jira, `#123` for GitHub (`owner/repo#123` for an issue of another
+  repository of the project).
+
 ### Single-line inputs
 
 Rename (`r`), separator names and milestone names: `Enter` saves, `Esc` cancels.
@@ -671,6 +688,7 @@ Source layout:
 | `src/jira.rs` | Jira Data Center client (read-only) and the mapping to the model |
 | `src/wiki.rs` | Jira wiki markup → markdown |
 | `src/people.rs` | Short names (initials) for people |
+| `src/complete.rs` | Completion of `@` people and `#` issues in the text boxes |
 | `src/model.rs` | Data types |
 | `src/cache.rs` | Local files |
 | `src/config.rs` | Config file: lookup, merge, validation |

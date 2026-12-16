@@ -2102,6 +2102,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("r", "Rename (edit title inline)"),
         ("c", "Comment (ctrl/alt-enter or ctrl-s sends)"),
         ("e", "Edit description inline (ctrl-s save, ctrl-e $EDITOR)"),
+        ("@  # (typing)", "In comments / descriptions: complete people / issues (tab)"),
         ("E", "Edit title & description in $EDITOR"),
         ("C", "Copy as markdown (incl. loaded comments)"),
         ("y  o", "Copy URL / open in browser"),
@@ -2360,6 +2361,51 @@ fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
     f.render_widget(Paragraph::new(lines).block(block), r);
     // up/down move by these rows: the list's narrower ones while in the title
     app.input_wrap = if ip.in_body { width } else { title_w };
+    draw_completion(f, area, r, app);
+}
+
+/// The completion list (`@` people, `#` issues) of a text box: below the box when
+/// there is room, else over its lower part.
+fn draw_completion(f: &mut Frame, area: Rect, anchor: Rect, app: &App) {
+    let Some(c) = app.completion.as_ref() else { return };
+    let w = anchor.width.min(64).max(20).min(area.width);
+    let h = (c.items.len() as u16 + 2).min(area.height);
+    let below = anchor.y + anchor.height;
+    let y = if below + h <= area.y + area.height { below } else { (anchor.y + anchor.height).saturating_sub(h + 1).max(area.y) };
+    let r = Rect { x: anchor.x + 1, y, width: w.min((area.x + area.width).saturating_sub(anchor.x + 1)), height: h };
+    let inner = (r.width as usize).saturating_sub(4);
+    let lines: Vec<Line> = c
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| {
+            let label = trunc(&it.label, inner);
+            let room = inner.saturating_sub(label.width() + 2);
+            let color = if it.insert.is_err() { OVERLAY0 } else if c.trigger == crate::complete::Trigger::Person { PEACH } else { BLUE };
+            let mut spans = vec![Span::raw(" "), Span::styled(label, fg(color))];
+            if room > 2 && !it.detail.is_empty() {
+                spans.push(Span::styled(format!("  {}", trunc(&it.detail, room)), fg(if it.insert.is_err() { OVERLAY0 } else { SUBTEXT })));
+            }
+            let line = Line::from(spans);
+            if i == c.cursor { line.style(Style::default().bg(SURFACE1)) } else { line }
+        })
+        .collect();
+    let title = match c.trigger {
+        crate::complete::Trigger::Person => " @ mention ",
+        crate::complete::Trigger::Issue => " # issue ",
+    };
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(fg(SURFACE1))
+                .style(Style::default().bg(MANTLE))
+                .title(Line::styled(title, fg(LAVENDER)))
+                .title_bottom(segs(&[("tab insert · esc close".into(), OVERLAY0)], SURFACE1)),
+        ),
+        r,
+    );
 }
 
 fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
@@ -2443,6 +2489,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
         ),
         r,
     );
+    draw_completion(f, area, r, app);
 }
 
 /// Line style for the inline markdown editor.
@@ -2580,6 +2627,9 @@ fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
             &mut sb,
         );
     }
+    // completion under the cursor row
+    let row = inner.y + cur_row.saturating_sub(app.editor_scroll) as u16;
+    draw_completion(f, area, Rect { x: inner.x, y: row, width: inner.width.min(66), height: 1 }, app);
 }
 
 /// Group picker shown after `,` (in the detail panel area, or as a popup).

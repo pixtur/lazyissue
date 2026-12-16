@@ -20,6 +20,11 @@ All notable changes to lazyissue. The format follows
   in Jira, limits, journal with old and new text, dry run), and reads it back. Markup
   lazyissue can't show (colors, panels, …) would be lost: lazyissue warns, lists the lines
   that would change and asks first. `u` restores the old text exactly.
+- **Completion in comments and descriptions:** `@` lists the people lazyissue knows and
+  inserts a real mention (GitHub `@login`; Jira the login, sent as `[~login]`); a name two
+  people share is refused instead of guessed. `#` lists the project's issues by number,
+  key or title words and inserts the full key (`#123`, `PROJ-123`). `Tab` / `Enter`
+  insert, `Esc` closes the list.
 
 ### Changed
 

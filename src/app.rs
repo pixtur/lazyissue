@@ -481,6 +481,32 @@ pub enum InputKind {
     NewIssue,
 }
 
+/// The completion list under a text box: entries for the token at `start`.
+pub struct Completion {
+    pub trigger: crate::complete::Trigger,
+    pub start: usize,
+    pub items: Vec<crate::complete::Candidate>,
+    pub cursor: usize,
+}
+
+/// The text of an input popup that offers completion: comments, the description
+/// editor and the description of a new issue (not titles, names or dates).
+fn completion_box(ip: &InputPopup) -> Option<&TextInput> {
+    match ip.kind {
+        InputKind::Comment | InputKind::Body => Some(&ip.input),
+        InputKind::NewIssue if ip.in_body && !is_issue_list(&ip.input.text()) => Some(&ip.body),
+        _ => None,
+    }
+}
+
+fn completion_box_mut(ip: &mut InputPopup) -> Option<&mut TextInput> {
+    match ip.kind {
+        InputKind::Comment | InputKind::Body => Some(&mut ip.input),
+        InputKind::NewIssue if ip.in_body && !is_issue_list(&ip.input.text()) => Some(&mut ip.body),
+        _ => None,
+    }
+}
+
 pub struct InputPopup {
     pub kind: InputKind,
     pub item_id: String,
@@ -578,6 +604,10 @@ pub struct App {
     /// Wrap width of the multi-line input currently shown (set by the renderer).
     pub input_wrap: usize,
     pub editor_height: usize,
+    /// The completion list of the text box (`@` people, `#` issues), if open.
+    pub completion: Option<Completion>,
+    /// Esc closed the completion of the token starting here: not shown again for it.
+    completion_off: Option<usize>,
     /// Esc pressed once on a modified editor.
     editor_esc_armed: bool,
     /// Original text of the body being edited (to detect changes).
@@ -709,6 +739,8 @@ impl App {
             input_wrap: 60,
             editor_height: 20,
             editor_esc_armed: false,
+            completion: None,
+            completion_off: None,
             editor_original: String::new(),
             group_prefix: false,
             group_cursor: 0,
@@ -1905,6 +1937,12 @@ impl App {
 
     /// Text pasted into the terminal (bracketed paste): goes into the open input.
     pub fn on_paste(&mut self, text: &str) {
+        self.on_paste_inner(text);
+        // a pasted text ends the token being completed (or starts one)
+        self.update_completion();
+    }
+
+    fn on_paste_inner(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if let Some(ip) = self.input.as_mut() {
             if ip.kind == InputKind::NewIssue {
@@ -3734,6 +3772,117 @@ impl App {
     }
 
     fn input_key(&mut self, k: KeyEvent) {
+        if !self.completion_key(k) {
+            self.input_key_inner(k);
+        }
+        self.update_completion();
+    }
+
+    /// Keys of an open completion list: ↑/↓ (Ctrl+P/N) move, Tab / Enter insert, Esc
+    /// closes it (the text box stays). Returns false for every other key.
+    fn completion_key(&mut self, k: KeyEvent) -> bool {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(c) = self.completion.as_mut() else { return false };
+        let n = c.items.len();
+        match k.code {
+            KeyCode::Down => c.cursor = (c.cursor + 1).min(n.saturating_sub(1)),
+            KeyCode::Char('n') if ctrl => c.cursor = (c.cursor + 1).min(n.saturating_sub(1)),
+            KeyCode::Up => c.cursor = c.cursor.saturating_sub(1),
+            KeyCode::Char('p') if ctrl => c.cursor = c.cursor.saturating_sub(1),
+            KeyCode::Esc => {
+                self.completion_off = Some(c.start);
+                self.completion = None;
+            }
+            KeyCode::Tab | KeyCode::Enter if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => self.accept_completion(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Insert the chosen entry in place of the token; an entry that can't be inserted
+    /// (two people with one name) says why and stays open.
+    fn accept_completion(&mut self) {
+        let Some(c) = self.completion.as_ref() else { return };
+        let Some(cand) = c.items.get(c.cursor).cloned() else { return };
+        let start = c.start;
+        match cand.insert {
+            Err(why) => self.info(why),
+            Ok(text) => {
+                let Some(t) = self.input.as_mut().and_then(completion_box_mut) else { return };
+                if start > t.cursor {
+                    return;
+                }
+                let (chars, cursor) = crate::complete::apply(&t.chars, start, t.cursor, &text);
+                t.chars = chars;
+                t.cursor = cursor;
+                self.completion = None;
+            }
+        }
+    }
+
+    /// People a mention can name: the tracker's list (Jira: people seen in the scope),
+    /// else the logins of the loaded issues and comments (GitHub).
+    fn mention_people(&self) -> Vec<crate::complete::Person> {
+        use crate::complete::Person;
+        let mut out: Vec<Person> = match self.backend.mention_people() {
+            Some(list) => list.into_iter().map(|(name, login)| Person { name, login }).collect(),
+            None => {
+                let mut logins: Vec<String> = Vec::new();
+                if let Some(p) = &self.project {
+                    logins.extend(p.items.iter().flat_map(|i| i.assignees.iter().cloned().chain(i.author.clone())));
+                    logins.push(p.viewer.clone());
+                }
+                for c in self.comments.values() {
+                    if let CommentState::Loaded(cs) = c {
+                        logins.extend(cs.iter().map(|c| c.author.clone()));
+                    }
+                }
+                logins.retain(|l| !l.is_empty() && l != "ghost" && !l.contains(char::is_whitespace));
+                logins.sort_by_key(|l| l.to_lowercase());
+                logins.dedup();
+                logins.into_iter().map(|l| Person { name: l.clone(), login: Some(l) }).collect()
+            }
+        };
+        out.sort_by_key(|p| p.name.to_lowercase());
+        out
+    }
+
+    /// Open, update or close the completion list for the token before the cursor.
+    fn update_completion(&mut self) {
+        use crate::complete::{self, Trigger};
+        let tok = self.input.as_ref().and_then(completion_box).and_then(|t| complete::token_at(&t.chars, t.cursor));
+        let Some(tok) = tok else {
+            self.completion = None;
+            self.completion_off = None;
+            return;
+        };
+        if self.completion_off == Some(tok.start) {
+            self.completion = None;
+            return;
+        }
+        self.completion_off = None;
+        let items = match tok.trigger {
+            Trigger::Person => complete::people(&self.mention_people(), &tok.query, self.is_jira()),
+            Trigger::Issue => {
+                let Some(p) = &self.project else { return self.completion = None };
+                // the issue the text belongs to (a new issue: the one at the cursor)
+                let id = self.input.as_ref().map(|ip| ip.item_id.clone()).filter(|i| !i.is_empty()).or_else(|| self.focused_id());
+                let repo = id.and_then(|id| p.items.iter().find(|i| i.id == id)).and_then(|i| i.repo.clone());
+                complete::issues(&p.items, &tok.query, repo.as_deref(), complete::LIMIT)
+            }
+        };
+        if items.is_empty() {
+            self.completion = None;
+            return;
+        }
+        let cursor = match &self.completion {
+            Some(c) if c.start == tok.start => c.cursor.min(items.len() - 1),
+            _ => 0,
+        };
+        self.completion = Some(Completion { trigger: tok.trigger, start: tok.start, items, cursor });
+    }
+
+    fn input_key_inner(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let Some(ip) = self.input.as_mut() else { return };
@@ -3907,6 +4056,7 @@ impl App {
     pub fn set_input_text(&mut self, text: &str) {
         if let Some(ip) = self.input.as_mut() {
             ip.input = TextInput::new(text.trim_end());
+            self.completion = None;
         }
     }
 
@@ -8197,5 +8347,43 @@ mod tests {
         a.move_to_group(1);
         assert_eq!(layout(&a), "A B [g1] C D E G [maybe] F");
     }
-}
 
+    /// The comment box: `@` completes people (logins seen in the project), `#` issues;
+    /// Tab / Enter insert, Esc closes the list for this token, the box stays open.
+    #[test]
+    fn completion_in_the_comment_box() {
+        let (mut a, _rt) = app(&["A", "B"]);
+        {
+            let p = a.project.as_mut().unwrap();
+            p.items[1].assignees = vec!["octo-cat".into()];
+            p.items[0].author = Some("hubot".into());
+        }
+        let b = a.project.as_ref().unwrap().items[1].number.unwrap();
+        let press = |a: &mut App, code: KeyCode| a.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let typ = |a: &mut App, s: &str| s.chars().for_each(|c| a.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+        let text = |a: &App| a.input.as_ref().unwrap().input.text();
+        focus(&mut a, "A");
+        press(&mut a, KeyCode::Char('c'));
+        typ(&mut a, "hi @oc");
+        let c = a.completion.as_ref().expect("list open");
+        assert_eq!(c.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["octo-cat"]);
+        press(&mut a, KeyCode::Tab);
+        assert_eq!(text(&a), "hi @octo-cat ");
+        assert!(a.completion.is_none());
+        // an issue by number; Enter inserts instead of sending
+        typ(&mut a, &format!("see #{b}"));
+        assert_eq!(a.completion.as_ref().unwrap().items[0].label, format!("#{b}"));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(text(&a), format!("hi @octo-cat see #{b} "));
+        // Esc closes the list only, and it stays closed while typing that token
+        typ(&mut a, "@h");
+        assert!(a.completion.is_some());
+        press(&mut a, KeyCode::Esc);
+        assert!(a.completion.is_none() && a.input.is_some());
+        typ(&mut a, "u");
+        assert!(a.completion.is_none());
+        // nobody known: no list
+        typ(&mut a, " @zzz");
+        assert!(a.completion.is_none());
+    }
+}

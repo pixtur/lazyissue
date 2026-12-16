@@ -70,6 +70,7 @@ Before calling a change finished, it must build without warnings and all tests m
 | `src/wiki.rs` | Jira wiki markup → markdown for the detail panel (`to_markdown`), markdown → wiki for comments and descriptions (`to_wiki`), what a description would lose on the way back (`round_trip_loss`) |
 | `src/attach.rs` | Attachments and images of an issue (`O`): Jira's attachment field, image and file links in a markdown body (pure, tested) |
 | `src/people.rs` | Initials for the assignee column (`Last, First (…)`, clashes, aliases) |
+| `src/complete.rs` | Completion in the text boxes: `@` people, `#` issues (pure matching, `token_at`, `apply`) |
 | `src/model.rs` | Data types: `Project`, `Item`, `SelectField`, `Milestone`, separators, UI state |
 | `src/cache.rs` | Files in `~/.cache/lazyissue/` (project cache, separators, UI state) |
 | `src/config.rs` | `.lazyissue.toml` / `.lazyissue.local.toml`: upward lookup, merge, strict validation, `Target` |

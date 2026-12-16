@@ -68,6 +68,12 @@ pub trait Backend: Send + Sync {
     fn write_mode(&self) -> Option<String> {
         None
     }
+    /// People a mention can name, as (name shown, login; None when two people share
+    /// that name). `None`: the tracker shows logins anyway (GitHub), the app takes them
+    /// from the loaded issues.
+    fn mention_people(&self) -> Option<Vec<(String, Option<String>)>> {
+        None
+    }
     /// Incremental refresh: issues changed in about the last `minutes` minutes, and with
     /// `keys` the ids of all issues in scope. `None`: not supported (the app relies on
     /// the full reload). Read-only.

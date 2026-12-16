@@ -1494,6 +1494,9 @@ impl Backend for Jira {
         let wiki = self.loaded.lock().unwrap().get(content_id)?.wiki.clone()?;
         crate::wiki::round_trip_loss(&wiki)
     }
+    fn mention_people(&self) -> Option<Vec<(String, Option<String>)>> {
+        Some(self.people.lock().unwrap().iter().map(|(d, n)| (d.clone(), n.clone())).collect())
+    }
     fn poll(&self, minutes: u32, keys: bool) -> BoxFut<'_, Option<Delta>> {
         Box::pin(self.poll_changes(minutes, keys))
     }
