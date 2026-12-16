@@ -624,7 +624,7 @@ struct Meta {
 
 /// Issue fields lazyissue loads.
 fn issue_fields(cfg: &JiraConfig, rank: Option<u64>) -> String {
-    let mut fields = ["summary", "status", "issuetype", "fixVersions", "labels", "assignee", "reporter", "priority", "updated", "created", "description", "components"].join(",");
+    let mut fields = ["summary", "status", "issuetype", "fixVersions", "labels", "assignee", "reporter", "priority", "updated", "created", "description", "components", "attachment"].join(",");
     if let Some(size) = &cfg.fields.size {
         fields = format!("{fields},{size}");
     }
@@ -1679,6 +1679,7 @@ pub fn build_project(cfg: &JiraConfig, inp: &Inputs) -> Project {
             versions,
             status_name,
             rank: board_rank_field(inp.board).and_then(|id| str_of(&f[format!("customfield_{id}")])),
+            attachments: crate::attach::from_jira(&f["attachment"]),
         });
     }
     if off_board && uses_off_board {

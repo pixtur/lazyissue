@@ -557,6 +557,7 @@ fn parse_item(n: &Value) -> Item {
         versions: Vec::new(),
         status_name: None,
         rank: None,
+        attachments: Vec::new(),
     }
 }
 

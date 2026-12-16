@@ -1,4 +1,5 @@
 mod app;
+mod attach;
 mod backend;
 mod cache;
 mod config;

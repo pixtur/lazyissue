@@ -102,6 +102,8 @@ pub enum PopupKind {
     CloseMilestone,
     /// Assign to a person (A)
     Assignee,
+    /// Attachments and images of the focused issue (O): open one
+    Attachments,
 }
 
 pub struct PopOpt {
@@ -1813,6 +1815,7 @@ impl App {
             versions: Vec::new(),
             status_name: None,
             rank: None,
+            attachments: Vec::new(),
         };
         let op = RemoteOp::CreateIssue {
             temp_item: temp_item.clone(),
@@ -3040,6 +3043,7 @@ impl App {
         let mut mixed: HashSet<usize> = HashSet::new();
         let (title, options, current): (&str, Vec<PopOpt>, Option<String>) = match kind {
             PopupKind::CloseMilestone => return,
+            PopupKind::Attachments => return self.open_attachments(),
             PopupKind::Status | PopupKind::Size => {
                 let (field, cur, title) = if kind == PopupKind::Status {
                     (&p.status_field, first.status.clone(), "Status")
@@ -3290,6 +3294,12 @@ impl App {
     fn confirm_popup(&mut self) {
         let Some(pp) = self.popup.take() else { return };
         let vis = pp.visible();
+        if pp.kind == PopupKind::Attachments {
+            if let Some(url) = vis.get(pp.cursor).and_then(|&i| pp.options[i].value.clone()) {
+                self.open_url(&url);
+            }
+            return;
+        }
         if pp.kind == PopupKind::CloseMilestone {
             let Some(value) = vis.get(pp.cursor).and_then(|&i| pp.options[i].value.clone()) else { return };
             let title = pp.targets[0].clone();
@@ -3454,7 +3464,7 @@ impl App {
                     return;
                 }
                 KeyCode::Char('l') if pp.col == 1 => return,
-                KeyCode::Char('h') if pp.col == 1 => {
+                           KeyCode::Esc | KeyCode::Char('h') if pp.col == 1 => {
                     pp.col = 0;
                     pp.gcursor = 0;
                     return;
@@ -3626,6 +3636,40 @@ impl App {
         if let Some(url) = self.focused().and_then(|i| i.url.clone()) {
             self.open_url(&url);
         }
+    }
+
+    /// `O`: the focused issue's attachments and the images / files its description
+    /// links to, in a popup; Enter opens one in the system browser or viewer.
+    fn open_attachments(&mut self) {
+        let Some((list, id, item_id)) = self.focused().map(|it| (crate::attach::of_item(it), it.display_id(), it.id.clone())) else { return };
+        let what = if id.is_empty() { "this issue".to_string() } else { id.clone() };
+        if list.is_empty() {
+            return self.info(format!("No attachments or images in {what}"));
+        }
+        let options = list
+            .into_iter()
+            .map(|a| {
+                let size = a.size.map(|n| format!("  {}", crate::attach::human_size(n))).unwrap_or_default();
+                let icon = if a.image { "▣" } else { "▤" };
+                PopOpt { name: format!("{icon} {}{size}", a.name), value: Some(a.url), color: if a.image { theme::PEACH } else { theme::TEXT }, checked: false }
+            })
+            .collect();
+        self.popup_offset = 0;
+        self.popup = Some(Popup {
+            kind: PopupKind::Attachments,
+            title: format!("Attachments · {what}"),
+            options,
+            filter: String::new(),
+            cursor: 0,
+            targets: vec![item_id],
+            initial: HashSet::new(),
+            col: 0,
+            gcursor: 0,
+            top: vec![],
+            more: None,
+            mixed_initial: HashSet::new(),
+            mixed: HashSet::new(),
+        });
     }
 
     pub fn open_url(&mut self, url: &str) {
@@ -4238,6 +4282,7 @@ impl App {
             KeyCode::Char('d') if ctrl => self.detail_scroll += half,
             KeyCode::Char('u') if ctrl => self.detail_scroll = self.detail_scroll.saturating_sub(half),
             KeyCode::Char('g') => self.detail_scroll = 0,
+            KeyCode::Char('O') => self.open_popup(PopupKind::Attachments),
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => self.focus = Focus::List,
             _ => self.list_key(k),
         }
@@ -4427,7 +4472,7 @@ impl App {
             KeyCode::Char('J' | 'K') => sep_only && !ctrl,
             KeyCode::Char('j' | 'k') => !ctrl,
             KeyCode::Char('d' | 'u') => ctrl,
-            KeyCode::Char('g' | 'G' | 'h' | 'l' | ' ' | 'V' | 'C' | 'y' | 'o') => true,
+            KeyCode::Char('g' | 'G' | 'h' | 'l' | ' ' | 'V' | 'C' | 'y' | 'o' | 'O') => true,
             KeyCode::Home | KeyCode::End | KeyCode::Left | KeyCode::Right | KeyCode::Enter | KeyCode::Esc => true,
             // separators are local: create, rename, delete
             KeyCode::Char('-') => true,
@@ -4536,6 +4581,7 @@ impl App {
             KeyCode::Char('C') => self.copy_markdown(),
             KeyCode::Char('y') => self.copy_url(),
             KeyCode::Char('o') => self.open_browser(),
+            KeyCode::Char('O') => self.open_popup(PopupKind::Attachments),
             KeyCode::Char('m') => self.open_popup(PopupKind::Milestone),
             KeyCode::Char('M') | KeyCode::Char('>') => self.step_milestone(1),
             KeyCode::Char('<') => self.step_milestone(-1),
@@ -5035,6 +5081,7 @@ mod tests {
             versions: Vec::new(),
             status_name: None,
             rank: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -6254,6 +6301,39 @@ mod tests {
         focus(&mut a, "C");
         let cursor = bg_of(&mut a, &titles[2]);
         assert!(sel_cursor > sel && sel_cursor > cursor, "{sel_cursor} {sel} {cursor}");
+    }
+
+    /// `O` lists the focused issue's attachments and linked images; without any it
+    /// says so. (Enter would start the system opener, so the test stops before it.)
+    #[test]
+    fn attachments_popup() {
+        let (mut a, _rt) = app(&["A", "B"]);
+        let p = a.project.as_mut().unwrap();
+        p.items[0].body = "Steps\n![dialog](https://example.com/u/1/dialog.png)\nlog: https://example.com/u/2/run.log".into();
+        p.items[0].attachments = vec![Attachment { name: "trace.zip".into(), url: "https://tracker.example.com/att/3/trace.zip".into(), size: Some(5 << 20), image: false }];
+        a.focus = Focus::List;
+        focus(&mut a, "B");
+        a.on_key(KeyEvent::from(KeyCode::Char('O')));
+        assert!(a.popup.is_none());
+        assert!(a.message.as_ref().unwrap().0.contains("No attachments"), "{:?}", a.message);
+        focus(&mut a, "A");
+        a.on_key(KeyEvent::from(KeyCode::Char('O')));
+        let pp = a.popup.as_ref().unwrap();
+        assert_eq!(pp.kind, PopupKind::Attachments);
+        let names: Vec<&str> = pp.options.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["▤ trace.zip  5.0 MB", "▣ dialog", "▤ run.log"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut a)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let screen: String = (0..40u16).map(|y| (0..120u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect();
+        assert!(screen.contains("Attachments") && screen.contains("trace.zip"), "{screen}");
+        for c in "run".chars() {
+            a.on_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let pp = a.popup.as_ref().unwrap();
+        assert_eq!(pp.options[pp.visible()[0]].value.as_deref(), Some("https://example.com/u/2/run.log"));
+        a.on_key(KeyEvent::from(KeyCode::Esc));
+        assert!(a.popup.is_none());
     }
 
     /// A shortened label list with many labels on the issue: every row fits, the

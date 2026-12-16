@@ -12,6 +12,8 @@ All notable changes to lazyissue. The format follows
   (GitHub issue, Jira `/browse/PROJ-123`), one per line. Both keys now also put an HTML
   form on the clipboard, so apps that paste rich text show `PROJ-123 Title` as a link.
   Over OSC 52 (no system clipboard) only the plain URLs arrive.
+- **Attachments (`O`):** lists the focused issue's attachments (Jira) and the images and
+  file links in its description, and opens the chosen one in the system browser or viewer.
 
 ### Changed
 

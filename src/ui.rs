@@ -1764,6 +1764,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         }
     } else if app.popup.as_ref().is_some_and(|p| p.multi()) {
         &[("type", "filter"), ("↑↓", "move"), ("space", "toggle"), ("enter", "apply"), ("esc", "cancel")]
+    } else if app.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Attachments) {
+        &[("type", "filter"), ("↑↓", "move"), ("enter", "open"), ("esc", "cancel")]
     } else if app.popup.is_some() {
         &[("type", "filter"), ("↑↓", "move"), ("enter", "apply"), ("esc", "cancel")]
     } else if app.group_prefix {
@@ -1880,7 +1882,7 @@ fn draw_popup(f: &mut Frame, area: Rect, app: &mut App) {
     let rows = if pp.top.is_empty() { pp.options.len() - pp.more.map_or(0, |_| 1) } else { pp.top.len() + 1 };
     let h = if is_confirm { pp.options.len() as u16 + 2 } else { (rows as u16 + 4).clamp(6, 26) };
     let miller = pp.kind == PopupKind::Milestone;
-    let wide = pp.kind == PopupKind::Assignee;
+    let wide = matches!(pp.kind, PopupKind::Assignee | PopupKind::Attachments);
     let r = centered(area, if is_confirm { 60 } else if miller { 78 } else if wide { 52 } else { 44 }, h);
     f.render_widget(Clear, r);
     let hint = if pp.multi() {
@@ -1889,6 +1891,8 @@ fn draw_popup(f: &mut Frame, area: Rect, app: &mut App) {
         "jk/0-9 group · ← back · enter apply"
     } else if miller {
         "→ pick group · enter apply · esc cancel"
+    } else if pp.kind == PopupKind::Attachments {
+        "enter open · esc cancel"
     } else {
         "enter apply · esc cancel"
     };
@@ -2068,6 +2072,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("C", "Copy as markdown (incl. loaded comments)"),
         ("y  o", "Copy URL / open in browser"),
         ("ctrl-l", "Copy link (URL; rich text: id + title as link)"),
+        ("O", "Attachments and images: pick one to open"),
         ("u", "Undo last action"),
         ("d (sidebar)", "On a milestone: mark as done / reopen"),
         ("n (sidebar)", "In Milestones: create a new milestone"),

@@ -472,6 +472,7 @@ Press **`?`** in the app for the same list.
 | `C` | Copy as markdown (title, link, fields, description, loaded comments), handy for pasting into a chat with an AI |
 | `y` / `Ctrl+L` | Copy the issue URL (one line per selected issue). Apps that paste rich text (mail, chat, docs) get `PROJ-123 Title` as a link instead |
 | `o` | Open in the browser |
+| `O` | Attachments and images: a popup lists the issue's attachments (Jira) and the images and file links in its description (GitHub uploads, links ending in a file type); `Enter` opens the chosen one in the system browser or viewer. Nothing is downloaded by lazyissue |
 | `u` | Undo the last action |
 | `R` | Refresh from GitHub |
 

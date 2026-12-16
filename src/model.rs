@@ -64,6 +64,20 @@ pub struct Item {
     /// column is in `status`, the workflow status here).
     #[serde(default)]
     pub status_name: Option<String>,
+    /// Files attached in the tracker (Jira). Images linked in the body are found when
+    /// needed (`attach::of_item`).
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file or image of an issue, opened in the system browser / viewer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Attachment {
+    pub name: String,
+    pub url: String,
+    /// Bytes, if the tracker says.
+    pub size: Option<u64>,
+    pub image: bool,
 }
 
 impl Item {
