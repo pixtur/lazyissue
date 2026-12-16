@@ -1,5 +1,6 @@
 //! Jira wiki markup (Data Center / Server) ↔ the markdown subset lazyissue renders.
-//! `to_markdown` for showing issues; `to_wiki` for comments lazyissue sends.
+//! `to_markdown` for showing issues; `to_wiki` for comments and descriptions lazyissue
+//! sends; `round_trip_loss` for what an edit of a description would change by itself.
 
 /// Convert markdown (as typed in lazyissue's comment box) to Jira wiki markup: headings,
 /// lists, quotes, code, tables, bold / italic / strikethrough, inline code, links,
@@ -458,9 +459,54 @@ fn wrap(m: char, inner: &str) -> String {
     }
 }
 
+/// A wiki text compared for "same text": line breaks as `\n`, no trailing spaces, no
+/// empty lines at the end (Jira and editors differ there; nothing a reader sees).
+pub fn normalize(wiki: &str) -> String {
+    let t = wiki.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = t.lines().map(str::trim_end).collect();
+    lines.join("\n").trim_end().to_string()
+}
+
+/// What sending a description back through lazyissue would change on its own: the
+/// wiki text shown as markdown and converted back. `None`: nothing is lost. Otherwise
+/// the changed lines (`- ` the original, `+ ` what would be sent), for a warning.
+pub fn round_trip_loss(wiki: &str) -> Option<Vec<String>> {
+    let (a, b) = (normalize(wiki), normalize(&to_wiki(&to_markdown(wiki))));
+    (a != b).then(|| line_diff(&a, &b))
+}
+
+/// The changed lines between two texts (`- ` only in `a`, `+ ` only in `b`), in order.
+pub fn line_diff(a: &str, b: &str) -> Vec<String> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    // longest common subsequence; above this size the whole texts are listed
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        return a.iter().map(|l| format!("- {l}")).chain(b.iter().map(|l| format!("+ {l}"))).collect();
+    }
+    let mut lcs = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            i += 1;
+            j += 1;
+        } else if j == b.len() || (i < a.len() && lcs[i + 1][j] >= lcs[i][j + 1]) {
+            out.push(format!("- {}", a[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", b[j]));
+            j += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{to_markdown as md, to_wiki};
+    use super::{line_diff, normalize, round_trip_loss, to_markdown as md, to_wiki};
 
     #[test]
     fn headings_lists_and_rules() {
@@ -560,6 +606,36 @@ mod tests {
         ] {
             assert_eq!(md(&wiki(m)), m, "{}", wiki(m));
         }
+    }
+
+    /// Descriptions edited in lazyissue: what it can show comes back unchanged; what it
+    /// can't is reported, so it isn't destroyed silently.
+    #[test]
+    fn description_round_trip() {
+        for w in [
+            "Plain text.\n\nA second paragraph.",
+            "h2. Goal\n* first *point*\n** nested\n# one\n# two",
+            "see [the docs|https://example.com/a] and ask [~jdoe]",
+            "{code:rust}\nlet x = 1;\n{code}",
+            "||A||B||\n|1|_2_|",
+            "Windows line ends\r\nare fine  \r\n",
+        ] {
+            assert_eq!(round_trip_loss(w), None, "{w:?} → {:?}", to_wiki(&md(w)));
+        }
+        // colors, panels, underline, attachments: lazyissue can't keep them
+        let loss = round_trip_loss("Intro\n{color:red}warning{color}\nend").expect("color is lost");
+        assert_eq!(loss, vec!["- {color:red}warning{color}", "+ warning"]);
+        assert!(round_trip_loss("{panel:title=Note}\ninside\n{panel}").is_some());
+        assert!(round_trip_loss("+under+ line").is_some());
+        assert!(round_trip_loss("!screen.png|thumbnail!").is_some());
+        assert!(round_trip_loss("{noformat}\nraw\n{noformat}").is_some(), "noformat becomes code");
+    }
+
+    #[test]
+    fn diff_and_normalize() {
+        assert_eq!(normalize("a  \r\nb\r\n\r\n"), "a\nb");
+        assert_eq!(line_diff("a\nb\nc", "a\nB\nc\nd"), vec!["- b", "+ B", "+ d"]);
+        assert!(line_diff("same", "same").is_empty());
     }
 
     #[test]

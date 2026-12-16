@@ -97,12 +97,13 @@ pub struct JiraConfig {
     pub writes: JiraWrites,
 }
 
-/// The fields lazyissue can write to Jira: the title, the rank (the order), the
-/// milestone (Fix Versions matching the pattern, with their paired versions), labels,
-/// new comments, the assignee, new issues (`create`: the issue allowlist doesn't apply
-/// to them, they have no key yet), and the status (one workflow transition; so far only
-/// to move a new issue into the section it was created in).
-pub const WRITABLE_FIELDS: &[&str] = &["title", "rank", "milestone", "labels", "comments", "assignee", "create", "status"];
+/// The fields lazyissue can write to Jira: the title, the description (markdown sent
+/// as wiki markup), the rank (the order), the milestone (Fix Versions matching the
+/// pattern, with their paired versions), labels, new comments, the assignee, new issues
+/// (`create`: the issue allowlist doesn't apply to them, they have no key yet), and the
+/// status (one workflow transition; so far only to move a new issue into the section it
+/// was created in).
+pub const WRITABLE_FIELDS: &[&str] = &["title", "description", "rank", "milestone", "labels", "comments", "assignee", "create", "status"];
 
 /// Switches and limits for changes sent to Jira. Every write must pass all of them.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -428,7 +429,7 @@ mod tests {
         // validation
         for (bad, why) in [
             ("enabled = true\nfields = [\"title\"]\n", "allowlists"),
-            ("issues = [\"PROJ-7\"]\nfields = [\"description\"]\n", "can't be written"),
+            ("issues = [\"PROJ-7\"]\nfields = [\"body\"]\n", "can't be written"),
             ("issues = [\"proj 7\"]\n", "not an issue key"),
             ("issues = [\"PROJ-*\"]\n", "not an issue key"),
             ("session_limit = 0\n", "at least 1"),

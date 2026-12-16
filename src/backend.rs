@@ -54,6 +54,12 @@ pub trait Backend: Send + Sync {
     fn check_write(&self, _content_id: &str, _field: &str) -> Result<(), String> {
         Err("read-only".into())
     }
+    /// The description of this issue is a conversion of the tracker's markup (Jira wiki
+    /// → markdown) and saving it would change parts the user didn't edit: those lines
+    /// (`- ` as now, `+ ` as sent), so the app can ask first. None: nothing is lost.
+    fn body_loss(&self, _content_id: &str) -> Option<Vec<String>> {
+        None
+    }
     /// Writes per minute before the app asks for confirmation (None: no limit).
     fn writes_per_minute(&self) -> Option<usize> {
         None

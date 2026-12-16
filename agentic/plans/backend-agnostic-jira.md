@@ -1,7 +1,6 @@
 # Plan: backend-agnostic lazyissue, with Jira as the second backend
 
-Status: **Stage 0 done**, accepted · **Stage 1 done** (title writes, tested live) · **Stage 2 done** (rank, tested live) · **Stage 3 built** (milestone + paired version, labels) · **Stage 5 built** (status transitions: `s`, `d`, `x`, undo) · next: the user tests it · last updated 2026-12-17
-
+Status: **Stage 0 done**, accepted · **Stage 1 done** (title writes, tested live) · **Stage 2 done** (rank, tested live) · **Stage 3 built** (milestone + paired version, labels) · **Stage 5 built** (status transitions: `s`, `d`, `x`, undo) · **Stage 6 built** (descriptions) · next: the user tests them, then Stage 4 · last updated 2026-12-17
 ## Goal
 
 Use lazyissue with Jira as well as GitHub Projects. The first target is a self-hosted Jira
@@ -326,6 +325,27 @@ first status, often in a backlog column, so it left the section it was created i
 ### Stage 6: descriptions (markdown → wiki markup)
 
 [#13](https://github.com/pixtur/lazyissue/issues/13).
+
+- [x] Allowlist field `description`. `e` / `E` open the usual editors (markdown); the
+      backend keeps the wiki text of each issue (`Item::body_source`, `Loaded::wiki`).
+      `RemoteOp::UpdateText` is split in the backend: the description, then the title,
+      each only if it changed and each with its own field on the allowlist (a title-only
+      allowlist still renames).
+- [x] `write_description`: allowlists, limit, loaded in this session, scope + unchanged
+      (`updated`, title, and the description itself compared to the loaded wiki), at most
+      30000 characters, journal with the whole old and new wiki text (and `lossy`), dry
+      run, `PUT /issue/{key}` with only `fields.description`, read back and compared.
+- [x] Lossy round trips: `wiki::round_trip_loss` (wiki → markdown → wiki, compared after
+      normalizing line ends and trailing spaces) finds markup lazyissue can't show
+      (colors, panels, underline, attachments, `{noformat}`). The app warns when the
+      editor opens and, on save, asks with the changed lines (`- ` now, `+ ` after) in a
+      box; any other key puts the text back into the editor. Decided: warn and ask, not
+      refuse; the journal keeps the old text whole.
+- [x] Undo restores the exact old wiki: the backend remembers which markdown stood for
+      which wiki text it replaced (`wiki_for`), so `u` sends the original back, even
+      markup lazyissue can't show.
+- [ ] Tested by the user: dry run, then live on the test ticket (a plain description and
+      one with a `{color}` or `{panel}`).
 
 ## Learned from the first target (read-only checks)
 

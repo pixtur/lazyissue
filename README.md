@@ -177,7 +177,7 @@ List columns: `state`, `type`, `priority`, `key`, `title`, `assignee`, `labels`,
 
 ### Writing to Jira
 
-Opt-in. lazyissue can change the **title**, the **rank** (the order), the **milestone**
+Opt-in. lazyissue can change the **title**, the **description**, the **rank** (the order), the **milestone**
 (Fix Version), the **labels** and the **assignee** of issues you list by key, add
 **comments** to them, and **create** issues, and nothing else. It is off by default and can only be switched on in
 your personal `.lazyissue.local.toml` (in `.lazyissue.toml` it is an error, so a committed
@@ -187,7 +187,7 @@ file never turns it on for the team):
 [jira.writes]
 enabled = true
 issues  = ["PROJ-123"]   # allowlist: only these issues ("*": every issue in the scope)
-fields  = ["title", "rank", "milestone", "labels", "comments", "assignee", "create", "status"]   # allowlist: what may change
+fields  = ["title", "description", "rank", "milestone", "labels", "comments", "assignee", "create", "status"]   # allowlist: what may change
 dry_run = true           # default: check and log, but don't send
 # session_limit = 5      # at most this many writes per session
 # per_minute = 3         # more than this per minute: lazyissue asks (y/n)
@@ -210,6 +210,17 @@ values to add and remove, so values someone else set meanwhile stay.
 `c` adds a comment to the issue under the cursor. You type markdown; lazyissue sends it
 as Jira wiki markup (bold, italic, code, lists, links, tables, `@name` mentions) and reads
 it back to verify. A comment can't be undone in lazyissue (it is never deleted).
+
+`e` edits the description of the issue under the cursor (with `description` on the field
+list; `E` edits title and description in your editor, each part needs its own field). You
+edit markdown; lazyissue sends it as Jira wiki markup, only the `description` field, and
+reads it back to verify. If the description changed in Jira since it was loaded, nothing
+is sent. Some Jira markup has no markdown form in lazyissue (colors, panels, underline,
+attachments, `{noformat}`): saving would change those parts, too. Then lazyissue warns
+when you open the editor and, before sending, lists the lines that would change (`-` now,
+`+` after) and asks (`y` sends, any other key keeps your text in the editor). The journal
+keeps the old text whole, and `u` restores it exactly, markup lazyissue can't show
+included.
 
 `a` assigns the selected issues (popup: nobody, you, then everyone assigned in the
 project); `A` assigns them to you, or unassigns them if they are yours already. lazyissue

@@ -835,7 +835,10 @@ impl App {
         if let Some(why) = self.read_only {
             // Only the allowed writes pass (checked before the local change; a safety net).
             let allowed = match &op {
-                RemoteOp::UpdateText { content_id, .. } => self.backend.check_write(content_id, "title").is_ok(),
+                RemoteOp::UpdateText { content_id, .. } => {
+                    // the backend checks which part changed, each against its own field
+                    ["title", "description"].iter().any(|f| self.backend.check_write(content_id, f).is_ok())
+                }
                 RemoteOp::SetVersions { content_id, .. } => self.backend.check_write(content_id, "milestone").is_ok(),
                 RemoteOp::AddLabels { content_id, .. } | RemoteOp::RemoveLabels { content_id, .. } => {
                     self.backend.check_write(content_id, "labels").is_ok()
@@ -1814,6 +1817,7 @@ impl App {
             priority: None,
             versions: Vec::new(),
             status_name: None,
+            body_source: None,
             rank: None,
             attachments: Vec::new(),
         };
@@ -2218,6 +2222,11 @@ impl App {
         if self.read_only.is_some() {
             if let Err(e) = self.limited_writes_ok(&changes) {
                 self.info(e);
+                return 0;
+            }
+            // a description lazyissue can't show whole: ask, and show what else changes
+            if let Some(q) = self.description_loss(&changes).filter(|_| !self.confirmed) {
+                self.confirm = Some((q, changes, record_undo));
                 return 0;
             }
             // one action on many issues: ask, and name them
@@ -3829,6 +3838,9 @@ impl App {
         let body = it.body.replace("\r\n", "\n");
         let num = it.number.map(|n| format!("#{n}")).unwrap_or_default();
         let (item_id, title) = (it.id.clone(), format!("Edit description · {num} {}", it.title));
+        if it.content_id.as_deref().and_then(|c| self.backend.body_loss(c)).is_some() {
+            self.info("This description has markup lazyissue can't show: saving asks first, showing what would change");
+        }
         let mut input = TextInput::new(&body);
         input.cursor = 0;
         self.editor_original = body;
@@ -3885,8 +3897,10 @@ impl App {
         };
         let title = it.title.clone();
         let num = it.number.map(|n| format!("#{n}")).unwrap_or_default();
-        self.apply_group(vec![Change::Text { item: ip.item_id, title, body }], true);
-        self.info(format!("Saved description of {num}"));
+        // refused or asking first: that message stays
+        if self.apply_group(vec![Change::Text { item: ip.item_id, title, body }], true) > 0 {
+            self.info(format!("Saved description of {num}"));
+        }
     }
 
     /// Text came back from $EDITOR for the input popup.
@@ -4047,8 +4061,9 @@ impl App {
             self.error("Empty title — edit discarded");
             return;
         }
-        self.apply_group(vec![Change::Text { item: id.to_string(), title, body }], true);
-        self.info("Saved title/body");
+        if self.apply_group(vec![Change::Text { item: id.to_string(), title, body }], true) > 0 {
+            self.info("Saved title/body");
+        }
     }
 
     // ───────────────────────── keys ─────────────────────────
@@ -4069,6 +4084,17 @@ impl App {
                 self.info("Sent");
             } else {
                 self.info("Not sent");
+                // an edited description goes back into the editor: nothing typed is lost
+                if let [Change::Text { item, body, .. }] = changes.as_slice() {
+                    let edited = self.project.as_ref().and_then(|p| p.items.iter().find(|i| &i.id == item)).is_some_and(|it| &it.body != body);
+                    if edited && self.focused_id().as_deref() == Some(item.as_str()) {
+                        self.open_body_editor();
+                        if let Some(ip) = self.input.as_mut() {
+                            ip.input = TextInput::new(body);
+                        }
+                        self.info("Not sent; the edited description is still here");
+                    }
+                }
             }
             return;
         }
@@ -4335,6 +4361,16 @@ impl App {
                 if let Err(e) = ok {
                     return self.info(e);
                 }
+            } else if matches!(k.code, KeyCode::Char('e' | 'E')) && plain && self.focused_sep().is_none() {
+                // e: the description; E ($EDITOR): the title and the description
+                let cid = self.focused().and_then(|it| it.content_id.clone());
+                let ok = cid.ok_or_else(|| "No issue under the cursor".to_string()).and_then(|c| {
+                    let title = k.code == KeyCode::Char('E') && self.backend.check_write(&c, "title").is_ok();
+                    if title { Ok(()) } else { self.backend.check_write(&c, "description") }
+                });
+                if let Err(e) = ok {
+                    return self.info(e);
+                }
             } else if rename {
                 if let Err(e) = self.may_write_title() {
                     return self.info(e);
@@ -4405,12 +4441,15 @@ impl App {
         let p = self.project.as_ref().ok_or("not loaded")?;
         for c in changes {
             match c {
-                Change::Text { item, body, .. } => {
+                Change::Text { item, title, body } => {
                     let it = p.items.iter().find(|i| &i.id == item).ok_or("issue vanished")?;
-                    if &it.body != body {
-                        return Err("Only the title can be changed here, not the description".into());
+                    let cid = it.content_id.as_deref().unwrap_or("");
+                    if &it.title != title {
+                        self.backend.check_write(cid, "title")?;
                     }
-                    self.backend.check_write(it.content_id.as_deref().unwrap_or(""), "title")?;
+                    if &it.body != body {
+                        self.backend.check_write(cid, "description")?;
+                    }
                 }
                 Change::Move { item, .. }
                 | Change::Versions { item, .. }
@@ -4451,6 +4490,25 @@ impl App {
             self.backend.check_write(it.content_id.as_deref().unwrap_or(""), field)?;
         }
         Ok(())
+    }
+
+    /// A question when saving a description would also change parts lazyissue can't
+    /// show (Jira markup without a markdown form): the first line asks, the others are
+    /// those lines (`- ` now, `+ ` after).
+    fn description_loss(&self, changes: &[Change]) -> Option<String> {
+        let p = self.project.as_ref()?;
+        changes.iter().find_map(|c| {
+            let Change::Text { item, body, .. } = c else { return None };
+            let it = p.items.iter().find(|i| &i.id == item).filter(|it| &it.body != body)?;
+            let lines = self.backend.body_loss(it.content_id.as_deref()?)?;
+            let n = lines.len();
+            Some(format!(
+                "{}: saving also changes markup lazyissue can't show ({n} line{}). Send?\n{}",
+                it.display_id(),
+                if n == 1 { "" } else { "s" },
+                lines.join("\n")
+            ))
+        })
     }
 
     /// Display ids of the issues a group of changes touches (in order, once each).
@@ -5096,6 +5154,7 @@ mod tests {
             priority: None,
             versions: Vec::new(),
             status_name: None,
+            body_source: None,
             rank: None,
             attachments: Vec::new(),
         }
@@ -6961,6 +7020,100 @@ mod tests {
         }
         assert!(sent_ops().is_empty());
         assert_eq!(layout(&a), "A B C");
+    }
+
+    /// Jira with description writes: `e` only on allowlisted issues; the title stays
+    /// refused; a description with markup lazyissue can't show asks first and shows
+    /// what else would change; cancelling keeps the edited text in the editor.
+    #[test]
+    fn description_writes() {
+        let (mut a, _rt) = app(&["A", "B", "C"]);
+        let cfg = crate::config::JiraConfig {
+            url: "https://jira.example.com".into(),
+            scope: "project = PROJ".into(),
+            fields: Default::default(),
+            create: Default::default(),
+            board: None,
+            writes: crate::config::JiraWrites {
+                enabled: true,
+                issues: vec!["PROJ-1".into(), "PROJ-2".into()],
+                fields: vec!["description".into()],
+                per_minute: 10,
+                ..Default::default()
+            },
+        };
+        let backend = crate::jira::Jira::new(cfg, "t".into());
+        let wikis = ["h2. Goal\n* one", "Intro\n{color:red}careful{color}", "Other"];
+        for ((it, key), w) in a.project.as_mut().unwrap().items.iter_mut().zip(["PROJ-1", "PROJ-2", "PROJ-3"]).zip(wikis) {
+            it.content_id = Some(key.into());
+            it.key = Some(key.into());
+            it.body_source = Some(w.into());
+            it.body = crate::wiki::to_markdown(w);
+        }
+        // as loaded (in Jira the item id is the issue key)
+        let loaded: Vec<Item> = a.project.as_ref().unwrap().items.iter().map(|it| Item { id: it.content_id.clone().unwrap(), ..it.clone() }).collect();
+        backend.merged(&loaded);
+        a.read_only = backend.read_only();
+        a.backend = Arc::new(backend);
+        sent_ops();
+        let k = |c: char| KeyEvent::from(KeyCode::Char(c));
+        let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let body = |a: &App, id: &str| a.project.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().body.clone();
+        // not on the allowlist: no editor
+        focus(&mut a, "C");
+        a.on_key(k('e'));
+        assert!(a.input.is_none());
+        assert!(a.message.as_ref().unwrap().0.contains("allowlist"));
+        // the title isn't allowed
+        focus(&mut a, "A");
+        a.on_key(k('r'));
+        assert!(a.input.is_none());
+        // allowlisted, nothing lossy: saved at once, one UpdateText with the markdown
+        a.on_key(k('e'));
+        assert!(a.input.is_some());
+        a.on_key(k('X'));
+        a.on_key(save);
+        assert!(a.confirm.is_none());
+        assert_eq!(body(&a, "A"), "X## Goal\n- one");
+        let ops = sent_ops();
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].starts_with("UpdateText") && ops[0].contains("PROJ-1") && ops[0].contains("X## Goal"), "{ops:?}");
+        // a title change through the same change is refused
+        assert_eq!(a.apply_group(vec![Change::Text { item: "A".into(), title: "New".into(), body: body(&a, "A") }], true), 0);
+        // lossy: asks first and shows the lines lazyissue can't keep
+        focus(&mut a, "B");
+        a.on_key(k('e'));
+        assert!(a.message.as_ref().unwrap().0.contains("can't show"), "warned when opening: {:?}", a.message);
+        a.on_key(k('Y'));
+        a.on_key(save);
+        let q = a.confirm.as_ref().expect("asks first").0.clone();
+        assert!(q.starts_with("PROJ-2: saving also changes"), "{q}");
+        assert!(q.contains("\n- {color:red}careful{color}\n+ careful"), "{q}");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut a)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let screen: String = (0..30u16).map(|y| (0..140u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect();
+        assert!(screen.contains("- {color:red}careful{color}") && screen.contains("What saving would change"), "{screen}");
+        // any other key: not sent, the edited text is back in the editor
+        a.on_key(k('n'));
+        assert!(sent_ops().is_empty());
+        assert_eq!(body(&a, "B"), "Intro\ncareful");
+        assert_eq!(a.input.as_ref().map(|ip| ip.input.text()).as_deref(), Some("YIntro\ncareful"));
+        // save again, y: sent
+        a.on_key(save);
+        a.on_key(k('y'));
+        assert_eq!(body(&a, "B"), "YIntro\ncareful");
+        assert_eq!(sent_ops().len(), 1);
+        // undo sends the old text back (after a real write the backend restores the
+        // exact wiki markup; see jira::tests::description_undo_restores_exact_wiki)
+        a.focus = Focus::List;
+        a.on_key(k('u'));
+        // nothing was really sent here (no network), so Jira still has the lossy text: asks again
+        assert!(a.confirm.is_some());
+        a.on_key(k('y'));
+        assert_eq!(body(&a, "B"), "Intro\ncareful");
+        let ops = sent_ops();
+        assert!(ops.len() == 1 && ops[0].contains("Intro\\ncareful"), "{ops:?}");
     }
 
     /// Read-only: a separator line can still be moved (it is local), its group can't.

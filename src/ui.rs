@@ -163,6 +163,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_input(f, area, app);
     }
     draw_toast(f, main, app);
+    draw_confirm_details(f, main, app);
     if app.help {
         draw_help(f, area);
     }
@@ -1727,6 +1728,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Block::default().style(Style::default().bg(MANTLE)), area);
     // A question (rate limit of a write): the whole footer asks it.
     if let Some((q, _, _)) = &app.confirm {
+        // the first line asks; more lines are details (`draw_confirm_details`)
+        let q = q.lines().next().unwrap_or("");
         let line = Line::from(vec![
             Span::styled(format!(" ⚠ {q} "), fg(BASE).bg(PEACH).bold()),
             Span::styled("  y", fg(LAVENDER).bold()),
@@ -1742,7 +1745,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let limited: Vec<(&str, &str)> = {
         let w = writes.as_deref().unwrap_or("");
         let mut v = Vec::new();
-        for (field, key, what) in [("rank", "JK", "rank"), ("title", "r", "rename"), ("milestone", "m/M", "milestone"), ("labels", "t", "labels"), ("comments", "c", "comment"), ("assignee", "a/A", "assign"), ("create", "n", "new")] {
+        for (field, key, what) in [("rank", "JK", "rank"), ("title", "r", "rename"), ("description", "e", "description"), ("milestone", "m/M", "milestone"), ("labels", "t", "labels"), ("comments", "c", "comment"), ("assignee", "a/A", "assign"), ("create", "n", "new")] {
             if w.contains(field) {
                 v.push((key, what));
             }
@@ -1864,6 +1867,37 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Clear, r);
         f.render_widget(Paragraph::new(right).style(Style::default().bg(MANTLE)), r);
     }
+}
+
+/// A pending question with details (its lines after the first, e.g. the lines a
+/// description save would change: `- ` now, `+ ` after): a box above the footer.
+fn draw_confirm_details(f: &mut Frame, area: Rect, app: &App) {
+    let Some((q, _, _)) = &app.confirm else { return };
+    let lines: Vec<&str> = q.lines().skip(1).collect();
+    if lines.is_empty() {
+        return;
+    }
+    let max = area.height.saturating_sub(4).max(1) as usize;
+    let mut shown: Vec<Line> = lines
+        .iter()
+        .take(max)
+        .map(|l| {
+            let color = if l.starts_with("- ") { RED } else if l.starts_with("+ ") { GREEN } else { TEXT };
+            Line::from(Span::styled(l.to_string(), fg(color)))
+        })
+        .collect();
+    if lines.len() > max {
+        shown.pop();
+        shown.push(Line::from(Span::styled(format!("… and {} more lines", lines.len() - max + 1), fg(OVERLAY0))));
+    }
+    let w = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u16 + 4).clamp(40, area.width.saturating_sub(4).max(1));
+    let r = centered(area, w, shown.len() as u16 + 2);
+    f.render_widget(Clear, r);
+    let block = Block::bordered()
+        .title(Span::styled(" What saving would change (y send, any other key cancel) ", fg(PEACH).bold()))
+        .border_style(fg(PEACH))
+        .style(Style::default().bg(MANTLE));
+    f.render_widget(Paragraph::new(shown).block(block).wrap(Wrap { trim: false }), r);
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {

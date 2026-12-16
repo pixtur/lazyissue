@@ -68,6 +68,10 @@ pub struct Item {
     /// needed (`attach::of_item`).
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// The description in the tracker's own markup when `body` is a conversion of it
+    /// (Jira: wiki markup; `body` is markdown). None: `body` is the tracker's text.
+    #[serde(default)]
+    pub body_source: Option<String>,
 }
 
 /// A file or image of an issue, opened in the system browser / viewer.

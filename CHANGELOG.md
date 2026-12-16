@@ -14,6 +14,12 @@ All notable changes to lazyissue. The format follows
   Over OSC 52 (no system clipboard) only the plain URLs arrive.
 - **Attachments (`O`):** lists the focused issue's attachments (Jira) and the images and
   file links in its description, and opens the chosen one in the system browser or viewer.
+- **Jira: edit descriptions.** With `description` in the write allowlist, `e` (and `E` in
+  your editor) changes an issue's description: you edit markdown, lazyissue sends only the
+  `description` field as wiki markup, after the usual checks (allowlists, scope, unchanged
+  in Jira, limits, journal with old and new text, dry run), and reads it back. Markup
+  lazyissue can't show (colors, panels, …) would be lost: lazyissue warns, lists the lines
+  that would change and asks first. `u` restores the old text exactly.
 
 ### Changed
 

@@ -6,7 +6,8 @@
 //! method returns an error. A write passes these guards, in this order (see "Remote
 //! writes" in CLAUDE.md): writes enabled, issue and field on the allowlists, session
 //! limit, loaded in this session, (title: description unchanged), still inside the
-//! scope, unchanged in Jira since loading (`updated` and title), journal entry on disk,
+//! scope, unchanged in Jira since loading (`updated` and title; for a description also
+//! the description itself), journal entry on disk (old and new value),
 //! dry run, then the request with only that change, and reading back to verify it.
 //!
 //! Everything specific to one Jira installation (column roles, version scheme)
@@ -419,6 +420,22 @@ fn rank_body(key: &str, after: bool, reference: &str, field_id: u64) -> Value {
     serde_json::json!({ "issues": [key], side: reference, "rankCustomFieldId": field_id })
 }
 
+/// The description in Jira now (`fields` of `GET /issue`) is the one loaded (`old`)?
+/// Others may have edited it: then nothing is sent.
+fn description_unchanged(key: &str, old: &str, fields: &Value) -> Result<()> {
+    let now = fields["description"].as_str().unwrap_or("");
+    if crate::wiki::normalize(now) != crate::wiki::normalize(old) {
+        bail!("{key}: its description was changed in Jira since it was loaded; nothing sent, reloading");
+    }
+    Ok(())
+}
+
+/// The JSON of a description write: the description and nothing else (empty: none).
+fn description_body(wiki: &str) -> Value {
+    let v = if wiki.is_empty() { Value::Null } else { Value::from(wiki) };
+    serde_json::json!({ "fields": { "description": v } })
+}
+
 /// The JSON of a title write: the summary and nothing else.
 fn summary_body(summary: &str) -> Value {
     serde_json::json!({ "fields": { "summary": summary } })
@@ -431,6 +448,8 @@ struct Loaded {
     summary: String,
     /// The description as shown (markdown), to detect description edits.
     body: String,
+    /// The description as Jira has it (wiki markup); None if unknown (not loaded).
+    wiki: Option<String>,
     /// All Fix Versions and labels (names), as loaded.
     versions: Vec<String>,
     labels: Vec<String>,
@@ -444,6 +463,7 @@ impl Loaded {
             updated: it.updated_at.clone(),
             summary: it.title.clone(),
             body: it.body.clone(),
+            wiki: it.body_source.clone(),
             versions: it.versions.clone(),
             labels: it.labels.iter().map(|l| l.name.clone()).collect(),
             rank: it.rank.clone(),
@@ -608,6 +628,9 @@ pub struct Jira {
     me: Mutex<Option<String>>,
     /// Writes in this session (dry runs included).
     writes: AtomicUsize,
+    /// Descriptions this session replaced: key → (markdown, wiki as it was). Sending
+    /// that markdown again (undo) restores the exact wiki, even what lazyissue can't show.
+    replaced: Mutex<HashMap<String, Vec<(String, String)>>>,
     journal: std::path::PathBuf,
     /// Metadata of the last full load, to map issues of an incremental refresh.
     meta: Mutex<Option<Meta>>,
@@ -654,6 +677,7 @@ impl Jira {
             stats: Mutex::new(ScopeStats::default()),
             me: Mutex::new(None),
             writes: AtomicUsize::new(0),
+            replaced: Mutex::new(HashMap::new()),
             // tests never write the user's journal
             journal: if cfg!(test) {
                 std::env::temp_dir().join(format!("lazyissue-test-journal-{}.jsonl", std::process::id()))
@@ -945,7 +969,7 @@ impl Jira {
         let labels: Vec<String> = label_ids.clone();
         self.loaded.lock().unwrap().insert(
             key.clone(),
-            Loaded { updated, summary: summary.to_string(), body: body.trim().to_string(), versions, labels, rank: None },
+            Loaded { updated, summary: summary.to_string(), body: body.trim().to_string(), wiki: Some(crate::wiki::to_wiki(body.trim())), versions, labels, rank: None },
         );
         // place it below the issue it was created after (a rank write with its guards)
         if let Some(after) = after_id.as_deref().filter(|a| crate::config::is_issue_key(a)) {
@@ -1091,8 +1115,8 @@ impl Jira {
         }
         let before = self.loaded.lock().unwrap().get(key).cloned();
         let Some(before) = before else { bail!("{key} was not loaded in this session: reload first") };
-        if body != before.body {
-            bail!("Jira: description changes are not enabled; nothing sent");
+        if self.description_changed(key, &before, body) {
+            bail!("{key}: the description differs from Jira's; nothing sent, reloading");
         }
         if title == before.summary {
             return Ok(()); // nothing changed
@@ -1130,6 +1154,80 @@ impl Jira {
             key.to_string(),
             Loaded { updated: str_of(&v["fields"]["updated"]).unwrap_or_default(), summary: got, ..before },
         );
+        Ok(())
+    }
+
+    /// The wiki markup a description typed as markdown is sent as: the exact earlier
+    /// text if this markdown is what a description this session replaced looked like
+    /// (undo), otherwise the conversion.
+    fn wiki_for(&self, key: &str, markdown: &str) -> String {
+        let replaced = self.replaced.lock().unwrap();
+        let earlier = replaced.get(key).and_then(|l| l.iter().rev().find(|(md, _)| md == markdown));
+        earlier.map(|(_, w)| w.clone()).unwrap_or_else(|| crate::wiki::to_wiki(markdown))
+    }
+
+    /// Is `markdown` a different description than the one loaded?
+    fn description_changed(&self, key: &str, before: &Loaded, markdown: &str) -> bool {
+        if markdown == before.body {
+            return false;
+        }
+        let Some(wiki) = &before.wiki else { return true };
+        crate::wiki::normalize(&self.wiki_for(key, markdown)) != crate::wiki::normalize(wiki)
+    }
+
+    /// The description of one issue (typed as markdown, sent as wiki markup), through
+    /// every guard: allowlists, limit, loaded in this session, inside the scope,
+    /// unchanged in Jira (`updated`, title and the description itself), journal with the
+    /// old and the new text, dry run, then `PUT` with only `description`, read back.
+    /// What lazyissue can't show is lost by the conversion: the app asks first
+    /// (`Backend::body_loss`); the journal keeps the old text whole.
+    async fn write_description(&self, key: &str, markdown: &str) -> Result<()> {
+        let before = self.loaded.lock().unwrap().get(key).cloned();
+        if before.as_ref().is_some_and(|b| !self.description_changed(key, b, markdown)) {
+            return Ok(()); // nothing changed
+        }
+        self.allowed(key, "description").map_err(|e| anyhow!(e))?;
+        if !crate::config::is_issue_key(key) {
+            bail!("not an issue key: {key}");
+        }
+        let Some(before) = before else { bail!("{key} was not loaded in this session: reload first") };
+        let Some(old) = before.wiki.clone() else { bail!("{key}: its description wasn't loaded; reload first") };
+        let wiki = self.wiki_for(key, markdown.trim_end());
+        if wiki.chars().count() > 30000 {
+            bail!("the description is too long for lazyissue (over 30000 characters); nothing sent");
+        }
+        let now = self.check_current(key, &before, Some("description")).await?;
+        description_unchanged(key, &old, &now)?;
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        let dry = self.cfg.writes.dry_run;
+        let lossy = crate::wiki::round_trip_loss(&old).is_some();
+        let request = serde_json::json!({ "method": "PUT", "path": format!("/rest/api/2/issue/{key}"), "body": description_body(&wiki) });
+        let entry = |state: &str| {
+            serde_json::json!({
+                "host": self.host(), "key": key, "field": "description",
+                "old": old, "new": wiki, "lossy": lossy, "state": state, "request": request,
+            })
+        };
+        journal(&self.journal, entry(if dry { "dry run (not sent)" } else { "sending" }))
+            .with_context(|| format!("can't write the journal {}; nothing sent", self.journal.display()))?;
+        if dry {
+            bail!("Dry run: would set the description of {key} (not sent; see {})", self.journal.display());
+        }
+        if let Err(e) = self.client.put_issue(key, &description_body(&wiki)).await {
+            let _ = journal(&self.journal, entry(&format!("failed: {e:#}")));
+            return Err(e);
+        }
+        // Read it back.
+        let v = self.client.get(&format!("/rest/api/2/issue/{key}"), &[("fields", "description,updated".into())]).await?;
+        let got = v["fields"]["description"].as_str().unwrap_or("").to_string();
+        if crate::wiki::normalize(&got) != crate::wiki::normalize(&wiki) {
+            let _ = journal(&self.journal, entry("sent, but Jira shows a different description"));
+            bail!("{key}: Jira shows a different description after the change; reloading");
+        }
+        let _ = journal(&self.journal, entry("verified"));
+        self.replaced.lock().unwrap().entry(key.to_string()).or_default().push((before.body.clone(), old));
+        let (updated, body) = (str_of(&v["fields"]["updated"]).unwrap_or_default(), crate::wiki::to_markdown(&got));
+        self.loaded.lock().unwrap().insert(key.to_string(), Loaded { updated, body, wiki: Some(got), ..before });
         Ok(())
     }
 
@@ -1392,6 +1490,10 @@ impl Backend for Jira {
     fn writes_per_minute(&self) -> Option<usize> {
         self.cfg.writes.enabled.then_some(self.cfg.writes.per_minute)
     }
+    fn body_loss(&self, content_id: &str) -> Option<Vec<String>> {
+        let wiki = self.loaded.lock().unwrap().get(content_id)?.wiki.clone()?;
+        crate::wiki::round_trip_loss(&wiki)
+    }
     fn poll(&self, minutes: u32, keys: bool) -> BoxFut<'_, Option<Delta>> {
         Box::pin(self.poll_changes(minutes, keys))
     }
@@ -1460,7 +1562,21 @@ impl Jira {
     async fn execute_inner(&self, op: &RemoteOp) -> Result<()> {
         {
             match op {
-                RemoteOp::UpdateText { content_id, title, body, .. } => self.write_title(content_id, title, body).await,
+                RemoteOp::UpdateText { content_id, title, body, .. } => {
+                    let before = self.loaded.lock().unwrap().get(content_id).cloned();
+                    let Some(before) = before else {
+                        // which part changed is unknown: the allowlists first, then "reload"
+                        if let (Err(e), Err(_)) = (self.allowed(content_id, "title"), self.allowed(content_id, "description")) {
+                            bail!(e);
+                        }
+                        bail!("{content_id} was not loaded in this session: reload first");
+                    };
+                    // each part only if it changed, each with its own guards
+                    if self.description_changed(content_id, &before, body) {
+                        self.write_description(content_id, body).await?;
+                    }
+                    if *title != before.summary { self.write_title(content_id, title, body).await } else { Ok(()) }
+                }
                 RemoteOp::Move { item_id, after_id, before_id, .. } => self.write_rank(item_id, after_id.as_deref(), before_id.as_deref()).await,
                 RemoteOp::SetVersions { content_id, add, remove } => self.write_list(content_id, ListField::Versions, add, remove).await,
                 RemoteOp::AddLabels { content_id, label_ids } => self.write_list(content_id, ListField::Labels, label_ids, &[]).await,
@@ -1678,6 +1794,7 @@ pub fn build_project(cfg: &JiraConfig, inp: &Inputs) -> Project {
             priority,
             versions,
             status_name,
+            body_source: Some(f["description"].as_str().unwrap_or("").to_string()),
             rank: board_rank_field(inp.board).and_then(|id| str_of(&f[format!("customfield_{id}")])),
             attachments: crate::attach::from_jira(&f["attachment"]),
         });
@@ -2248,7 +2365,7 @@ mod tests {
     /// Changed in Jira since loading, or outside the scope: refused.
     #[test]
     fn changed_or_out_of_scope_is_refused() {
-        let before = Loaded { updated: "U1".into(), summary: "Old".into(), body: String::new(), versions: vec![], labels: vec![], rank: None };
+        let before = Loaded { updated: "U1".into(), summary: "Old".into(), body: String::new(), wiki: Some(String::new()), versions: vec![], labels: vec![], rank: None };
         let fields = |updated: &str, summary: &str| serde_json::json!({ "updated": updated, "summary": summary });
         assert!(unchanged("PROJ-2", &before, &fields("U1", "Old")).is_ok());
         // the search gives seconds, GET /issue milliseconds: the same moment
@@ -2265,6 +2382,80 @@ mod tests {
         let e = |v: Value| in_scope("PROJ-2", &v).unwrap_err().to_string();
         assert!(e(serde_json::json!({ "issues": [] })).contains("scope"));
         assert!(e(hit("PROJ-9")).contains("scope"));
+    }
+
+    /// Descriptions: only `description` is sent; refusals before sending; a change by
+    /// others is noticed; a title-only edit doesn't need the description allowlist.
+    #[test]
+    fn description_body_and_refusals() {
+        assert_eq!(description_body("h2. Goal").to_string(), r#"{"fields":{"description":"h2. Goal"}}"#);
+        assert_eq!(description_body("").to_string(), r#"{"fields":{"description":null}}"#);
+        let mut c = writes_cfg(true);
+        c.writes.fields = vec!["description".into()];
+        let j = Jira::new(c, "t".into());
+        let text = |key: &str, title: &str, body: &str| RemoteOp::UpdateText { content_id: key.into(), is_pr: false, title: title.into(), body: body.into() };
+        let err = |op: RemoteOp| rt().block_on(j.execute(&op)).map_err(|e| e.to_string());
+        assert!(err(text("PROJ-3", "Old", "new")).unwrap_err().contains("allowlist"));
+        assert!(err(text("PROJ-2", "Old", "new")).unwrap_err().contains("not loaded"));
+        let mut p = Project::default();
+        let mut it = Item::default();
+        it.id = "PROJ-2".into();
+        it.title = "Old".into();
+        it.body_source = Some("h2. Goal\n* one".into());
+        it.body = crate::wiki::to_markdown("h2. Goal\n* one");
+        p.items.push(it.clone());
+        j.remember(&p);
+        // the same text in other words (`*` list, trailing space) is no change
+        assert!(err(text("PROJ-2", "Old", "## Goal\n* one  ")).is_ok());
+        assert!(err(text("PROJ-2", "Old", &"x".repeat(30_001))).unwrap_err().contains("too long"));
+        // the title is not on this allowlist
+        assert!(err(text("PROJ-2", "New", &it.body)).unwrap_err().contains("title is not on the write allowlist"));
+        // a description that wasn't loaded (cached item) is never overwritten
+        it.body_source = None;
+        p.items[0] = it;
+        j.remember(&p);
+        assert!(err(text("PROJ-2", "Old", "new")).unwrap_err().contains("reload first"));
+        assert_eq!(j.writes.load(Ordering::SeqCst), 0, "refusals don't count");
+        // changed in Jira since loading (line ends and trailing spaces don't count)
+        let fields = |d: Value| serde_json::json!({ "description": d });
+        assert!(description_unchanged("PROJ-2", "a\nb", &fields("a  \r\nb\r\n".into())).is_ok());
+        assert!(description_unchanged("PROJ-2", "", &fields(Value::Null)).is_ok());
+        assert!(description_unchanged("PROJ-2", "a\nb", &fields("a\nc".into())).unwrap_err().to_string().contains("changed in Jira"));
+        // title-only edits pass on a title-only allowlist, the description untouched
+        let t = Jira::new(writes_cfg(true), "t".into());
+        let mut p = Project::default();
+        let mut it = Item::default();
+        it.id = "PROJ-2".into();
+        it.body_source = Some("{color:red}x{color}".into());
+        it.body = crate::wiki::to_markdown("{color:red}x{color}");
+        p.items.push(it.clone());
+        t.remember(&p);
+        assert!(rt().block_on(t.write_description("PROJ-2", &it.body)).is_ok(), "unchanged: no allowlist needed");
+    }
+
+    /// Undo of a description write restores the exact wiki markup it replaced, even
+    /// markup lazyissue can't show; other text is converted.
+    #[test]
+    fn description_undo_restores_exact_wiki() {
+        let j = Jira::new(writes_cfg(true), "t".into());
+        let original = "Intro\n{color:red}careful{color}\n{panel}x{panel}";
+        let shown = crate::wiki::to_markdown(original);
+        assert!(crate::wiki::round_trip_loss(original).is_some());
+        // what write_description keeps after a verified write
+        j.replaced.lock().unwrap().entry("PROJ-2".into()).or_default().push((shown.clone(), original.into()));
+        assert_eq!(j.wiki_for("PROJ-2", &shown), original);
+        assert_eq!(j.wiki_for("PROJ-2", "**new**"), "*new*");
+        assert_eq!(j.wiki_for("PROJ-7", &shown), crate::wiki::to_wiki(&shown), "per issue");
+        // the app is told what would be lost before it sends
+        let mut p = Project::default();
+        let mut it = Item::default();
+        it.id = "PROJ-2".into();
+        it.body_source = Some(original.into());
+        p.items.push(it);
+        j.remember(&p);
+        let loss = j.body_loss("PROJ-2").expect("lossy");
+        assert!(loss.contains(&"- {color:red}careful{color}".to_string()), "{loss:?}");
+        assert_eq!(j.body_loss("PROJ-9"), None);
     }
 
     /// A title write sends the summary and nothing else.
