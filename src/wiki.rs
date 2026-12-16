@@ -99,14 +99,16 @@ fn inline_wiki(s: &str) -> String {
         }
         if c[i] == '*' && c.get(i + 1) == Some(&'*') {
             if let Some(e) = find(i + 2, "**").filter(|&e| e > i + 2) {
-                out.push_str(&format!("*{}*", inline_wiki(&c[i + 2..e].iter().collect::<String>())));
+                let m = if in_word(&out, c.get(e + 2)) { "{*}" } else { "*" };
+                out.push_str(&format!("{m}{}{m}", inline_wiki(&c[i + 2..e].iter().collect::<String>())));
                 i = e + 2;
                 continue;
             }
         }
         if c[i] == '~' && c.get(i + 1) == Some(&'~') {
             if let Some(e) = find(i + 2, "~~").filter(|&e| e > i + 2) {
-                out.push_str(&format!("-{}-", inline_wiki(&c[i + 2..e].iter().collect::<String>())));
+                let m = if in_word(&out, c.get(e + 2)) { "{-}" } else { "-" };
+                out.push_str(&format!("{m}{}{m}", inline_wiki(&c[i + 2..e].iter().collect::<String>())));
                 i = e + 2;
                 continue;
             }
@@ -151,6 +153,12 @@ fn inline_wiki(s: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// A marker between `before` (the text so far) and `after` touches a letter or digit:
+/// Jira needs its brace form there (`un{*}believ{*}able`).
+fn in_word(before: &str, after: Option<&char>) -> bool {
+    before.chars().last().is_some_and(|ch| ch.is_alphanumeric()) || after.is_some_and(|ch| ch.is_alphanumeric())
 }
 
 /// Convert a Jira wiki markup text to markdown.
@@ -298,13 +306,16 @@ fn inline(s: &str) -> String {
                 continue;
             }
         }
-        // {*}bold{*}, {_}italic{_}, …: markers that also work inside words
-        if let Some(md) = [("{*}", "**"), ("{_}", "*"), ("{-}", "~~"), ("{+}", ""), ("{^}", ""), ("{~}", "")]
-            .iter()
-            .find_map(|(w, m)| rest.starts_with(w).then_some(*m))
-        {
-            out.push_str(md);
-            i += 3;
+        // {*}bold{*}, {_}italic{_}, …: the brace form of a marker also works inside a
+        // word. It closes with the brace form or the plain marker; unpaired, it is dropped.
+        if let Some(m) = brace_marker(&chars, i) {
+            if let Some((end, close_len)) = brace_closing(&chars, i + 3, m) {
+                let inner: String = chars[i + 3..end].iter().collect();
+                out.push_str(&wrap(m, &inline(&inner)));
+                i = end + close_len;
+            } else {
+                i += 3;
+            }
             continue;
         }
         // `{}`: empty marker Jira's editor puts around formatted text
@@ -357,17 +368,20 @@ fn inline(s: &str) -> String {
             }
         }
         // *bold*, _italic_, -strike-, +underline+: only at word boundaries
+        // (a plain closer wins; Jira's editor writes `*Expected{*}:*` for one bold span,
+        // so a brace form of the same marker inside it is dropped)
         if matches!(c, '*' | '_' | '-' | '+') && at_word_start(&chars, i) {
             if let Some(len) = closing(&chars, i, c) {
-                let inner: String = chars[i + 1..i + 1 + len].iter().collect();
-                let inner = inline(&inner);
-                out.push_str(&match c {
-                    '*' => format!("**{inner}**"),
-                    '_' => format!("*{inner}*"),
-                    '-' => format!("~~{inner}~~"),
-                    _ => inner,
-                });
+                let brace = format!("{{{c}}}");
+                let inner: String = chars[i + 1..i + 1 + len].iter().collect::<String>().replace(&brace, "");
+                out.push_str(&wrap(c, &inline(&inner)));
                 i += len + 2;
+                continue;
+            }
+            if let Some((end, close_len)) = brace_closing(&chars, i + 1, c).filter(|&(e, l)| l == 3 && e > i + 1) {
+                let inner: String = chars[i + 1..end].iter().collect();
+                out.push_str(&wrap(c, &inline(&inner)));
+                i = end + close_len;
                 continue;
             }
         }
@@ -396,12 +410,52 @@ fn at_word_start(chars: &[char], i: usize) -> bool {
 fn closing(chars: &[char], i: usize, m: char) -> Option<usize> {
     let mut j = i + 1;
     while j < chars.len() {
+        if brace_marker(chars, j).is_some() {
+            j += 3;
+            continue;
+        }
         if chars[j] == m && !chars[j - 1].is_whitespace() && chars.get(j + 1).is_none_or(|c| !c.is_alphanumeric()) {
             return (j > i + 1).then_some(j - i - 1);
         }
         j += 1;
     }
     None
+}
+
+/// `{*}`, `{_}`, `{-}`, `{+}`, `{^}`, `{~}` at `i`: the marker it stands for.
+fn brace_marker(chars: &[char], i: usize) -> Option<char> {
+    let m = *chars.get(i + 1)?;
+    (chars[i] == '{' && chars.get(i + 2) == Some(&'}') && matches!(m, '*' | '_' | '-' | '+' | '^' | '~')).then_some(m)
+}
+
+/// The first closer of marker `m` from `from` on: its brace form anywhere, or the plain
+/// marker at the end of a word. (position, length of the closer)
+fn brace_closing(chars: &[char], from: usize, m: char) -> Option<(usize, usize)> {
+    let mut j = from;
+    while j < chars.len() {
+        if let Some(b) = brace_marker(chars, j) {
+            if b == m {
+                return Some((j, 3));
+            }
+            j += 3;
+            continue;
+        }
+        if chars[j] == m && j > from && !chars[j - 1].is_whitespace() && chars.get(j + 1).is_none_or(|c| !c.is_alphanumeric()) {
+            return Some((j, 1));
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Markdown for text inside a Jira marker. Underline, super- and subscript have none.
+fn wrap(m: char, inner: &str) -> String {
+    match m {
+        '*' => format!("**{inner}**"),
+        '_' => format!("*{inner}*"),
+        '-' => format!("~~{inner}~~"),
+        _ => inner.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -427,6 +481,24 @@ mod tests {
         assert_eq!(md("*{}Commit SHA{}*: 07c2"), "**Commit SHA**: 07c2");
         assert_eq!(md(" - {*}Commit SHA{*}: {{07c2}}"), "- **Commit SHA**: `07c2`");
         assert_eq!(md("un{_}believ{_}able"), "un*believ*able");
+    }
+
+    /// `{*}` and friends: Jira's markers that also work inside a word (issue #15).
+    #[test]
+    fn brace_markers() {
+        // Jira's editor closes a bold heading with `{*}` and repeats the plain marker
+        assert_eq!(md("*Expected result{*}:*"), "**Expected result:**");
+        assert_eq!(md("*Steps{*}: open the page"), "**Steps**: open the page");
+        assert_eq!(md("{*}Note{*}: see PROJ-123"), "**Note**: see PROJ-123");
+        assert_eq!(md("{*}Note*: done"), "**Note**: done");
+        assert_eq!(md("re{*}place{*}ment and un{_}do{_}ne"), "re**place**ment and un*do*ne");
+        assert_eq!(md("_Hint{_}:_ wait"), "*Hint:* wait");
+        assert_eq!(md("old{-}value{-}new"), "old~~value~~new");
+        assert_eq!(md("H{~}2{~}O and x{^}2{^} and {+}under{+}lined"), "H2O and x2 and underlined");
+        // unpaired: dropped, never shown as braces or stray markers
+        assert_eq!(md("half{*}open"), "halfopen");
+        assert_eq!(md("*a* then {*}b{*}"), "**a** then **b**");
+        assert!(!md("*Expected result{*}:*").contains('{'));
     }
 
     #[test]
@@ -466,6 +538,9 @@ mod tests {
         assert_eq!(wiki("| A | B |\n| --- | --- |\n| 1 | **2** |"), "||A||B||\n|1|*2*|");
         assert_eq!(wiki("a * b * c, 2*3, snake_case_name"), "a * b * c, 2*3, snake_case_name");
         assert_eq!(wiki("Größe **fett** — ok"), "Größe *fett* — ok");
+        // inside a word Jira needs the brace form
+        assert_eq!(wiki("re**place**ment, x**2**, ~~old~~new"), "re{*}place{*}ment, x{*}2{*}, {-}old{-}new");
+        assert_eq!(wiki("**Note**: done"), "*Note*: done");
     }
 
     /// What lazyissue sends comes back the same when the comment is shown again.
@@ -480,6 +555,8 @@ mod tests {
             "`code` here",
             "```\nraw *text*\n```",
             "| A | B |\n| --- | --- |\n| 1 | 2 |",
+            "re**place**ment and ~~old~~new",
+            "**Note**: done",
         ] {
             assert_eq!(md(&wiki(m)), m, "{}", wiki(m));
         }

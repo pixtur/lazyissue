@@ -13,6 +13,12 @@ All notable changes to lazyissue. The format follows
   (`gh auth refresh -h github.com -s read:project,project`) instead of GitHub's long error,
   repeated once per field.
 
+### Fixed
+
+- **Jira bold inside words:** Jira's brace markers (`{*}`, `{_}`, `{-}`, …), as in
+  `*Expected{*}:*`, now render as plain bold / italic / strikethrough instead of showing
+  `{**}`. Comments put bold and strikethrough inside a word in the brace form Jira needs.
+
 ## [0.2.0] - 2026-12-14
 
 ### Changed
