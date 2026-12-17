@@ -486,7 +486,9 @@ impl Client {
                 "mutation($id:ID!,$t:String!,$b:String!){updatePullRequest(input:{pullRequestId:$id,title:$t,body:$b}){clientMutationId}}",
                 json!({"id": content_id, "t": title, "b": body}),
             ),
-            RemoteOp::SetMilestoneOpen { .. } | RemoteOp::SetVersions { .. } | RemoteOp::SetAssignee { .. } | RemoteOp::Transition { .. } | RemoteOp::AddLink { .. } => unreachable!(),
+            RemoteOp::SetMilestoneOpen { .. } | RemoteOp::SetVersions { .. } | RemoteOp::SetAssignee { .. } | RemoteOp::Transition { .. } | RemoteOp::AddLink { .. } => {
+                anyhow::bail!("GitHub can't make this change")
+            }
             RemoteOp::CreateIssue { .. } => anyhow::bail!("CreateIssue must go through create_issue"),
             RemoteOp::AddComment { content_id, body } => (
                 "mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}",

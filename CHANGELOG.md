@@ -59,6 +59,11 @@ All notable changes to lazyissue. The format follows
 
 ### Fixed
 
+- **Syncing can't stop silently any more.** An internal error (panic) while sending a
+  change ended the sync task: later changes stayed "syncing" forever and lazyissue stopped
+  reloading, without a message. It is now an error of that change, the queue stops as for
+  any error and resumes after the reload. If changes can't be queued at all, lazyissue
+  says so instead of waiting.
 - **Jira bold inside words:** Jira's brace markers (`{*}`, `{_}`, `{-}`, …), as in
   `*Expected{*}:*`, now render as plain bold / italic / strikethrough instead of showing
   `{**}`. Comments put bold and strikethrough inside a word in the brace form Jira needs.

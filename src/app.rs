@@ -919,8 +919,12 @@ impl App {
             }
             self.write_times.push(Instant::now());
         }
+        if self.op_tx.send(op).is_err() {
+            // the worker is gone: nothing will answer, so don't wait for it
+            self.error("Sync stopped: change not sent. Restart lazyissue to sync again");
+            return;
+        }
         self.pending += 1;
-        let _ = self.op_tx.send(op);
     }
 
     pub fn on_msg(&mut self, msg: Msg) {
@@ -4992,10 +4996,11 @@ impl App {
 
 type Applied = Option<(Change, Vec<RemoteOp>)>;
 
-/// Apply a change locally; return its inverse and the remote ops to sync it.
 /// The sync worker: runs the queued ops through the backend strictly in order. After
 /// the first error it sends nothing more (each later op is answered with `NOT_SENT`)
 /// until the app has reloaded and cleared `stopped`: later ops build on the failed one.
+/// Each op runs in its own task, so a panic in a backend is an error of that op and
+/// doesn't end the worker (which would leave `pending` above zero for good).
 pub async fn sync_worker(
     backend: Arc<dyn Backend>,
     mut op_rx: tokio::sync::mpsc::UnboundedReceiver<RemoteOp>,
@@ -5012,7 +5017,8 @@ pub async fn sync_worker(
         }
         let op = op.translate(&ids);
         let r = if let RemoteOp::CreateIssue { temp_item, temp_content, .. } = &op {
-            let r = backend.create_issue(&op).await.map_err(|e| format!("{e:#}"));
+            let (b, o) = (backend.clone(), op.clone());
+            let r = isolated(tokio::spawn(async move { b.create_issue(&o).await })).await;
             if let Ok(c) = &r {
                 ids.insert(temp_item.clone(), c.item_id.clone());
                 ids.insert(temp_content.clone(), c.content_id.clone());
@@ -5020,12 +5026,26 @@ pub async fn sync_worker(
             let _ = tx.send(Msg::Created(temp_item.clone(), r.clone()));
             r.map(|_| ())
         } else {
-            backend.execute(&op).await.map_err(|e| format!("{e:#}"))
+            let (b, o) = (backend.clone(), op.clone());
+            isolated(tokio::spawn(async move { b.execute(&o).await })).await
         };
         if r.is_err() {
             stopped.store(true, Ordering::SeqCst);
         }
         let _ = tx.send(Msg::OpDone(r));
+    }
+}
+
+/// The result of one backend call run as its own task; a panic becomes an error.
+async fn isolated<T>(task: tokio::task::JoinHandle<anyhow::Result<T>>) -> Result<T, String> {
+    match task.await {
+        Ok(r) => r.map_err(|e| format!("{e:#}")),
+        Err(e) if e.is_panic() => {
+            let p = e.into_panic();
+            let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+            Err(format!("internal error in the backend: {}", why.unwrap_or_else(|| "panic".into())))
+        }
+        Err(e) => Err(format!("internal error in the backend: {e}")),
     }
 }
 
@@ -6329,6 +6349,7 @@ mod tests {
                     let RemoteOp::AddComment { body, .. } = op else { anyhow::bail!("unexpected") };
                     self.0.lock().unwrap().push(body.clone());
                     if body == "fail" { anyhow::bail!("boom") }
+                    if body == "panic" { panic!("bug in the backend") }
                     Ok(())
                 })
             }
@@ -6356,6 +6377,12 @@ mod tests {
         send("five");
         assert!(results(1, &mut rx)[0].is_ok());
         assert_eq!(fake.0.lock().unwrap().last().unwrap(), "five");
+        // a panic in the backend is an error of that op, the worker lives on
+        send("panic");
+        assert!(results(1, &mut rx)[0].as_ref().unwrap_err().contains("bug in the backend"));
+        stopped.store(false, std::sync::atomic::Ordering::SeqCst);
+        send("six");
+        assert!(results(1, &mut rx)[0].is_ok());
     }
 
     fn sectioned(a: &mut App) {

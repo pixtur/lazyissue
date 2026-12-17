@@ -1837,8 +1837,6 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     } else if app.read_only.is_some() {
         let synced = sync_mark(app);
         Span::styled(format!("read-only{synced} "), fg(PEACH))
-    } else if app.loading {
-        Span::styled("⟳ loading… ", fg(YELLOW))
     } else if app.pending > 0 {
         Span::styled(format!("⟳ {} syncing ", app.pending), fg(YELLOW))
     } else if let Some(t) = app.last_loaded {
