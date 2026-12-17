@@ -298,6 +298,16 @@ const ASK_LOSS: u8 = 1; // the description would lose markup
 const ASK_MANY: u8 = 2; // more than `CONFIRM_OVER` issues
 const ASK_RATE: u8 = 4; // the rate limit is reached
 
+/// What `App::begin_frame` computed for the frame being drawn (`None`: compute it).
+#[derive(Default)]
+struct FrameView {
+    /// Ids of the items that match the search (None: no search).
+    search: Option<HashSet<String>>,
+    rows: Option<Vec<RowRef>>,
+    visible: Option<Vec<usize>>,
+    extra: Option<Vec<usize>>,
+}
+
 /// Undo steps kept; older ones are dropped.
 const MAX_UNDO: usize = 200;
 
@@ -661,6 +671,8 @@ pub struct App {
     pub message: Option<(String, bool, Instant)>,
     pub pending: usize,
     undo: Vec<UndoGroup>,
+    /// Set only while a frame is drawn (`begin_frame` / `end_frame`).
+    frame: Option<FrameView>,
     pub comments: HashMap<String, CommentState>,
     last_focus_id: Option<String>,
     focus_since: Instant,
@@ -814,6 +826,7 @@ impl App {
             message: None,
             pending: 0,
             undo: Vec::new(),
+            frame: None,
             comments: HashMap::new(),
             last_focus_id: None,
             focus_since: Instant::now(),
@@ -1035,7 +1048,9 @@ impl App {
                 if !warnings.is_empty() {
                     self.error(warnings.join(" · "));
                 }
-                crate::cache::save(&self.cache_key, &p);
+                // serializing and writing megabytes: not on the UI thread
+                let (key, copy) = (self.cache_key.clone(), p.clone());
+                self.rt.spawn_blocking(move || crate::cache::save(&key, &copy));
                 // rows that differ from what was shown (changed from outside, or new)
                 if let Some(old) = &self.project {
                     let before: HashMap<&str, &Item> = old.items.iter().map(|i| (i.id.as_str(), i)).collect();
@@ -1621,9 +1636,33 @@ impl App {
         }
     }
 
+    /// Compute the rows and search matches once for the frame about to be drawn. Drawing
+    /// changes only layout state (offsets, hit areas), never what these depend on, and
+    /// the panels ask for them many times per frame.
+    pub fn begin_frame(&mut self) {
+        self.frame = None;
+        let search = match &self.project {
+            Some(p) if !self.search.trim().is_empty() => Some(p.items.iter().filter(|it| self.search_match(it)).map(|it| it.id.clone()).collect()),
+            _ => None,
+        };
+        self.frame = Some(FrameView { search, ..Default::default() });
+        let (rows, visible, extra) = (self.rows(), self.visible(), self.extra_matches());
+        if let Some(f) = self.frame.as_mut() {
+            (f.rows, f.visible, f.extra) = (Some(rows), Some(visible), Some(extra));
+        }
+    }
+
+    /// After drawing: back to computing on demand (key handling changes the state).
+    pub fn end_frame(&mut self) {
+        self.frame = None;
+    }
+
     fn search_match(&self, it: &Item) -> bool {
         if self.search.trim().is_empty() {
             return true;
+        }
+        if let Some(hits) = self.frame.as_ref().and_then(|f| f.search.as_ref()) {
+            return hits.contains(&it.id);
         }
         let hay = format!(
             "#{} {} {} {} {} {} {}",
@@ -1667,6 +1706,9 @@ impl App {
     }
 
     pub fn visible(&self) -> Vec<usize> {
+        if let Some(v) = self.frame.as_ref().and_then(|f| f.visible.clone()) {
+            return v;
+        }
         let Some(p) = &self.project else { return vec![] };
         let filters = self.active_filters();
         (0..p.items.len())
@@ -1695,6 +1737,9 @@ impl App {
 
     /// List rows: visible items with separators interleaved.
     pub fn rows(&self) -> Vec<RowRef> {
+        if let Some(r) = self.frame.as_ref().and_then(|f| f.rows.clone()) {
+            return r;
+        }
         self.rows_for(&self.active_filters(), &[])
     }
 
@@ -2144,6 +2189,9 @@ impl App {
 
     /// Search matches hidden by the sidebar filters (project order).
     pub fn extra_matches(&self) -> Vec<usize> {
+        if let Some(v) = self.frame.as_ref().and_then(|f| f.extra.clone()) {
+            return v;
+        }
         let Some(p) = &self.project else { return vec![] };
         if self.search.trim().is_empty() {
             return vec![];

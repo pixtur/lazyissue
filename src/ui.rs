@@ -119,6 +119,13 @@ fn segs(parts: &[(String, Color)], border: Color) -> Line<'static> {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    // the rows and search matches, computed once for all panels of this frame
+    app.begin_frame();
+    draw_frame(f, app);
+    app.end_frame();
+}
+
+fn draw_frame(f: &mut Frame, app: &mut App) {
     let area = f.area();
     app.hits = Hits::default();
     f.render_widget(Block::default().style(Style::default().bg(BASE).fg(TEXT)), area);

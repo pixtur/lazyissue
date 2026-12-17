@@ -212,11 +212,26 @@ fn show_config(loaded: Option<&config::Loaded>) {
     }
 }
 
+/// Without input, messages or animation, the screen is still redrawn this often (clocks
+/// like "synced 3m ago", toasts that expire, groups changed by another instance).
+const IDLE_REDRAW: Duration = Duration::from_secs(1);
+
 fn run(terminal: &mut DefaultTerminal, app: &mut App, rx: &mut UnboundedReceiver<Msg>) -> Result<()> {
+    let mut dirty = true;
+    let mut last_draw = std::time::Instant::now();
+    let mut was_animating = false;
     loop {
-        terminal.draw(|f| ui::draw(f, app))?;
+        // one more frame when an animation ends, so its last state isn't left on screen
+        let animating = app.animating();
+        if dirty || animating || was_animating || last_draw.elapsed() >= IDLE_REDRAW {
+            terminal.draw(|f| ui::draw(f, app))?;
+            last_draw = std::time::Instant::now();
+            dirty = false;
+        }
+        was_animating = animating;
         let frame = if app.animating() { 16 } else { 100 };
         if event::poll(Duration::from_millis(frame))? {
+            dirty = true; // a key, the mouse, a paste or a resize
             loop {
                 match event::read()? {
                     Event::Key(k) if k.kind == KeyEventKind::Press => app.on_key(k),
@@ -230,13 +245,16 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, rx: &mut UnboundedReceiver
             }
         }
         while let Ok(m) = rx.try_recv() {
+            dirty = true;
             app.on_msg(m);
         }
         app.tick();
         if let Some(id) = app.editor_for.take() {
+            dirty = true;
             edit_external(terminal, app, &id)?;
         }
         if std::mem::take(&mut app.compose_external) {
+            dirty = true;
             let text = app.input_text().unwrap_or_default();
             match run_editor(terminal, "lazyissue-text.md", &text)? {
                 Ok(t) => app.set_input_text(&t),

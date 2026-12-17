@@ -48,6 +48,11 @@ All notable changes to lazyissue. The format follows
 - **Cut-off titles fade out:** an issue title too long for the list no longer stops
   abruptly. Its last few letters fade into the row's background (also on the cursor and
   selected rows) and it ends in `…`.
+- **Less CPU, faster with many issues.** While nothing happens the screen is redrawn once
+  a second instead of ten times. A frame computes the list rows and search matches once
+  (they were computed 15–25 times per frame) and builds only the rows on screen, so long
+  lists and an active search no longer lag. Saving the project cache after a refresh no
+  longer pauses the UI.
 
 ### Security
 
