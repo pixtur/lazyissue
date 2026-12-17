@@ -3872,21 +3872,31 @@ impl App {
     }
 
     pub fn open_url(&mut self, url: &str) {
-        {
-            // explorer.exe copes with '&' in URLs (cmd's `start` doesn't)
-            let opener = if cfg!(windows) {
-                "explorer"
-            } else if cfg!(target_os = "macos") {
-                "open"
-            } else {
-                "xdg-open"
-            };
-            let _ = std::process::Command::new(opener)
-                .arg(&url)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            self.info(format!("Opened {}", crate::ui::short_url(url)));
+        if !crate::attach::openable(url) {
+            self.error(format!("Not opened: only web links (http, https, mailto) are opened, not {}", crate::ui::short_url(url)));
+            return;
+        }
+        // explorer.exe copes with '&' in URLs (cmd's `start` doesn't)
+        let opener = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let child = std::process::Command::new(opener)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match child {
+            // reap it, so no zombie is left until lazyissue exits
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                self.info(format!("Opened {}", crate::ui::short_url(url)));
+            }
+            Err(e) => self.error(format!("Can't start {opener}: {e}")),
         }
     }
 

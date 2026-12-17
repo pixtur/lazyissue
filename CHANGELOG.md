@@ -49,6 +49,14 @@ All notable changes to lazyissue. The format follows
   abruptly. Its last few letters fade into the row's background (also on the cursor and
   selected rows) and it ends in `…`.
 
+### Security
+
+- **Only web links are opened.** A link in an issue, a comment or the attachments list
+  is handed to the system opener only if it is `http`, `https` or `mailto`. Before, a
+  `file:` link, a network path (`\\host\share\…`) or a custom handler could open or run a
+  file chosen by whoever wrote the issue. Other links show an error instead. The opener
+  also no longer reads from the terminal.
+
 ### Fixed
 
 - **Jira bold inside words:** Jira's brace markers (`{*}`, `{_}`, `{-}`, …), as in

@@ -139,6 +139,19 @@ fn is_web(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
+/// Whether a link from issue text may be handed to the system opener: web pages and mail
+/// addresses only. Anything else (`file:`, UNC paths, custom handlers) could run or open a
+/// local or network file chosen by whoever wrote the issue.
+pub fn openable(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    let ok = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => rest.len() > 2 && rest.starts_with("//") && !rest.starts_with("///"),
+        "mailto" => !rest.is_empty(),
+        _ => false,
+    };
+    ok && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// The URL's path, without query and fragment.
 fn path_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -186,6 +199,30 @@ mod tests {
 
     fn urls(v: &[Attachment]) -> Vec<&str> {
         v.iter().map(|a| a.url.as_str()).collect()
+    }
+
+    #[test]
+    fn only_web_and_mail_links_are_openable() {
+        for ok in ["https://example.com/a?b=1&c=2", "HTTP://example.com", "mailto:someone@example.com"] {
+            assert!(openable(ok), "{ok}");
+        }
+        for bad in [
+            "file:///C:/Users/Public/x.exe",
+            "\\\\host\\share\\spec.exe",
+            "//host/share/x",
+            "C:\\Windows\\notepad.exe",
+            "search-ms:query=x",
+            "ms-settings:",
+            "javascript:alert(1)",
+            "https:",
+            "https:///etc/passwd",
+            "https://example.com/a b",
+            "https://example.com/\u{7}",
+            "mailto:",
+            "",
+        ] {
+            assert!(!openable(bad), "{bad}");
+        }
     }
 
     #[test]
