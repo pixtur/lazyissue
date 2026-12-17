@@ -9,7 +9,8 @@ All notable changes to lazyissue. The format follows
 ### Added
 
 - **Spell checking:** misspelled words in comments, descriptions, new issues and renames
-  get a red curly underline. Offline: the spell checker built into Windows, elsewhere
+  get a red curly underline and are shaded orange (seen also where a terminal draws
+  underlines without color). Offline: the spell checker built into Windows, elsewhere
   the Hunspell dictionaries already installed. Code, URLs, mentions, issue references
   and names with capitals inside are skipped. A box is checked in one language: lazyissue
   detects it (from the issue's text when a comment box opens, from your text once there
@@ -103,6 +104,12 @@ All notable changes to lazyissue. The format follows
 
 ### Fixed
 
+- **No more faint text after links.** In terminals that don't know underline colors
+  (e.g. Windows Terminal through ConPTY), text after a link's copy icon could turn faint
+  until the next redraw: such a terminal read the color code `58;2;…` as "faint". The
+  code now goes out in the standard colon form (`58:2::…`), which those terminals skip.
+- **Hints in box borders are readable:** brighter, and the description editor and the
+  comment box no longer repeat the keys of the footer there.
 - **Syncing can't stop silently any more.** An internal error (panic) while sending a
   change ended the sync task: later changes stayed "syncing" forever and lazyissue stopped
   reloading, without a message. It is now an error of that change, the queue stops as for

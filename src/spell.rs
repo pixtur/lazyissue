@@ -789,36 +789,80 @@ impl<W: Write> UndercurlWriter<W> {
     }
 }
 
+/// An underline color in the colon form of the standard (`58:2::r:g:b`, `58:5:n`)
+/// instead of crossterm's `58;2;r;g;b`. A terminal that doesn't know underline colors
+/// skips the colon form as one parameter; the semicolon form it reads as `58`, then
+/// `2` = faint, and everything drawn after it stays faint.
+fn colon_underline_color(params: &str) -> Option<String> {
+    let rest = params.strip_prefix("58;")?;
+    let parts: Vec<&str> = rest.split(';').collect();
+    match parts.as_slice() {
+        ["2", r, g, b] => Some(format!("58:2::{r}:{g}:{b}")),
+        ["5", n] => Some(format!("58:5:{n}")),
+        _ => None,
+    }
+}
+
+/// The longest CSI sequence held back; a longer one goes out unchanged.
+const MAX_CSI: usize = 256;
+
 impl<W: Write> Write for UndercurlWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // Text goes through in runs; an escape sequence is held until it is complete,
+        // so it can be rewritten (it may come split across writes).
         let mut from = 0;
         for (i, &b) in buf.iter().enumerate() {
             match self.state {
-                0 if b == 0x1b => self.state = 1,
+                0 if b == 0x1b => {
+                    self.inner.write_all(&buf[from..i])?;
+                    from = i + 1;
+                    self.state = 1;
+                }
                 0 => {}
                 1 if b == b'[' => {
+                    from = i + 1;
                     self.state = 2;
                     self.params.clear();
                 }
-                1 => self.state = if b == 0x1b { 1 } else { 0 },
+                1 => {
+                    // another escape (not CSI): out unchanged
+                    self.inner.write_all(b"\x1b")?;
+                    if b == 0x1b {
+                        from = i + 1;
+                    } else {
+                        from = i;
+                        self.state = 0;
+                    }
+                }
                 _ if (0x40..=0x7e).contains(&b) => {
+                    from = i + 1;
                     self.state = 0;
+                    let params = std::str::from_utf8(&self.params).unwrap_or("").to_string();
+                    let rewritten = if b == b'm' { colon_underline_color(&params) } else { None };
+                    self.inner.write_all(b"\x1b[")?;
+                    self.inner.write_all(rewritten.as_deref().unwrap_or(&params).as_bytes())?;
+                    self.inner.write_all(&[b])?;
                     if b == b'm'
                         && let Some(extra) = self.after_sgr()
                     {
-                        self.inner.write_all(&buf[from..=i])?;
                         self.inner.write_all(extra)?;
-                        from = i + 1;
                     }
                 }
                 _ => {
-                    if self.params.len() < 64 {
-                        self.params.push(b);
+                    self.params.push(b);
+                    from = i + 1;
+                    if self.params.len() > MAX_CSI {
+                        self.inner.write_all(b"\x1b[")?;
+                        self.inner.write_all(&self.params)?;
+                        self.params.clear();
+                        self.state = 0;
                     }
                 }
             }
         }
-        self.inner.write_all(&buf[from..])?;
+        if self.state == 0 {
+            self.inner.write_all(&buf[from..])?;
+        }
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -1007,18 +1051,48 @@ mod tests {
             }
             String::from_utf8(w.inner).unwrap()
         };
+        // crossterm writes underline colors with semicolons; they go out with colons
         let mark = "\x1b[58;2;243;139;168m";
+        let out = "\x1b[58:2::243:139:168m";
         // underline on, then the mark: curly, right after the sequence
-        assert_eq!(run(&[b"\x1b[4m", mark.as_bytes(), b"ab"]), format!("\x1b[4m{mark}\x1b[4:3mab"));
-        // split across writes
-        let (a, b) = mark.as_bytes().split_at(7);
-        assert_eq!(run(&[b"\x1b[4m", a, b, b"x"]), format!("\x1b[4m{mark}\x1b[4:3mx"));
+        assert_eq!(run(&[b"\x1b[4m", mark.as_bytes(), b"ab"]), format!("\x1b[4m{out}\x1b[4:3mab"));
+        // split across writes, anywhere
+        for at in 1..mark.len() {
+            let (a, b) = mark.as_bytes().split_at(at);
+            assert_eq!(run(&[b"\x1b[4m", a, b, b"x"]), format!("\x1b[4m{out}\x1b[4:3mx"), "split at {at}");
+        }
         // another underline color while curly: straight again
-        assert_eq!(run(&[b"\x1b[4m", mark.as_bytes(), b"\x1b[59mx"]), format!("\x1b[4m{mark}\x1b[4:3m\x1b[59m\x1b[4mx"));
+        assert_eq!(run(&[b"\x1b[4m", mark.as_bytes(), b"\x1b[59mx"]), format!("\x1b[4m{out}\x1b[4:3m\x1b[59m\x1b[4mx"));
         // the mark without an underline (and other colors) adds nothing
-        assert_eq!(run(&[mark.as_bytes(), b"\x1b[58;2;0;0;5m"]), format!("{mark}\x1b[58;2;0;0;5m"));
+        assert_eq!(run(&[mark.as_bytes(), b"\x1b[58;2;0;0;5m"]), format!("{out}\x1b[58:2::0:0:5m"));
         // underline off, then the mark: nothing
-        assert_eq!(run(&[b"\x1b[4m\x1b[24m", mark.as_bytes()]), format!("\x1b[4m\x1b[24m{mark}"));
+        assert_eq!(run(&[b"\x1b[4m\x1b[24m", mark.as_bytes()]), format!("\x1b[4m\x1b[24m{out}"));
+    }
+
+    /// Underline colors go out in the colon form: a terminal that doesn't know them
+    /// skips them instead of reading `2` as faint. Everything else passes unchanged.
+    #[test]
+    fn underline_colors_in_colon_form_rest_unchanged() {
+        let run = |chunks: &[&[u8]]| {
+            let mut w = UndercurlWriter::new(Vec::new());
+            for c in chunks {
+                w.write_all(c).unwrap();
+            }
+            String::from_utf8(w.inner).unwrap()
+        };
+        assert_eq!(colon_underline_color("58;2;1;2;3").as_deref(), Some("58:2::1:2:3"));
+        assert_eq!(colon_underline_color("58;5;9").as_deref(), Some("58:5:9"));
+        assert_eq!(colon_underline_color("38;2;1;2;3"), None);
+        assert_eq!(colon_underline_color("58;2;1"), None);
+        // foreground colors, cursor moves, other escapes, plain text, UTF-8: unchanged
+        let other = "\x1b[38;2;205;214;244mtext ä ✓\x1b[2;5H\x1b[?25l\x1b7\x1b8\x1b[0m";
+        assert_eq!(run(&[other.as_bytes()]), other);
+        for at in 1..other.len() {
+            let (a, b) = other.as_bytes().split_at(at);
+            assert_eq!(run(&[a, b]), other, "split at {at}");
+        }
+        // the underline color reset stays as it is
+        assert_eq!(run(&[b"\x1b[59m"]), "\x1b[59m");
     }
 }
 

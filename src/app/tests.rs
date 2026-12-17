@@ -714,6 +714,10 @@ fn misspelled_words_marked_in_text_boxes() {
             for x in 0..120u16 {
                 let c = &buf[(x, y)];
                 let m = c.underline_color == crate::spell::MARK && c.modifier.contains(ratatui::style::Modifier::UNDERLINED);
+                // shaded orange too, for terminals without underline colors
+                if m && let Color::Rgb(r, _, b) = c.fg {
+                    assert!(r > b, "{kind:?}: a marked letter is shaded orange: {:?}", c.fg);
+                }
                 if m && !prev {
                     words.push(String::new());
                 }

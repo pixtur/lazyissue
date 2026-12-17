@@ -2085,7 +2085,7 @@ fn draw_popup(f: &mut Frame, area: Rect, app: &mut App) {
         .border_style(fg(LAVENDER))
         .style(Style::default().bg(BASE))
         .title(Line::styled(format!(" {} ", pp.title), fg(BLUE).bold()))
-        .title_bottom(segs(&[(hint.into(), OVERLAY0)], LAVENDER));
+        .title_bottom(segs(&[(hint.into(), SUBTEXT)], LAVENDER));
     let inner = block.inner(r);
     f.render_widget(block, r);
     // the cursor sits where typing goes: before the placeholder, after typed text
@@ -2297,7 +2297,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
                     Span::styled(" Keys ", fg(BLUE).bold()),
                     Span::styled(format!("· lazyissue {} ", crate::VERSION), fg(OVERLAY0)),
                 ]))
-                .title_bottom(segs(&[("any key to close".into(), OVERLAY0)], LAVENDER)),
+                .title_bottom(segs(&[("any key to close".into(), SUBTEXT)], LAVENDER)),
         ),
         r,
     );
@@ -2376,8 +2376,13 @@ fn spell_marks(spell: SpellLang, chars: &[char], rows: &[(usize, usize, bool)], 
 
 /// A misspelled word: underlined in the marker color (curly in the terminal, see
 /// `spell::UndercurlWriter`).
+/// The letters of a misspelled word are also shaded orange, by this share of PEACH:
+/// visible in terminals that draw underlines without their color.
+const SPELL_TINT: f32 = 0.55;
+
 fn spell_style(style: Style) -> Style {
-    style.underlined().underline_color(crate::spell::MARK)
+    let tinted = blend(PEACH, style.fg.unwrap_or(TEXT), SPELL_TINT);
+    style.fg(tinted).underlined().underline_color(crate::spell::MARK)
 }
 
 /// The spans of the text box row `chars[s..e]`: the text in `style`, misspelled words
@@ -2578,7 +2583,7 @@ fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
         .border_style(fg(LAVENDER))
         .style(Style::default().bg(BASE))
         .title(Line::styled(format!(" {} ", trunc(&head, r.width as usize - 6)), fg(BLUE).bold()))
-        .title_bottom(segs(&[(hint, OVERLAY0)], LAVENDER));
+        .title_bottom(segs(&[(hint, SUBTEXT)], LAVENDER));
     f.render_widget(Clear, r);
     f.render_widget(Paragraph::new(lines).block(block), r);
     // up/down move by these rows: the list's narrower ones while in the title
@@ -2624,7 +2629,7 @@ fn draw_completion(f: &mut Frame, area: Rect, anchor: Rect, app: &App) {
                 .border_style(fg(SURFACE1))
                 .style(Style::default().bg(MANTLE))
                 .title(Line::styled(title, fg(LAVENDER)))
-                .title_bottom(segs(&[("tab insert · esc close".into(), OVERLAY0)], SURFACE1)),
+                .title_bottom(segs(&[("tab insert · esc close".into(), SUBTEXT)], SURFACE1)),
         ),
         r,
     );
@@ -2683,6 +2688,8 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
     app.input_wrap = width;
     let ip = app.input.as_ref().unwrap();
     let hint: &str = match ip.kind {
+        // its keys are in the footer; the border keeps the spelling label
+        InputKind::Comment if spell_label.is_some() => "",
         InputKind::Comment if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) => {
             "ctrl-enter send · enter newline · ctrl-x ctrl-e editor"
         }
@@ -2703,7 +2710,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
                 .border_style(fg(LAVENDER))
                 .style(Style::default().bg(BASE))
                 .title(Line::styled(format!(" {} ", ip.title), fg(BLUE).bold()))
-                .title_bottom(segs(&[(with_spell(&hint, spell_label.as_deref()), OVERLAY0)], LAVENDER)),
+                .title_bottom(segs(&[(with_spell(&hint, spell_label.as_deref()), SUBTEXT)], LAVENDER)),
         ),
         r,
     );
@@ -2744,7 +2751,10 @@ fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
     if r.width < 20 || r.height < 5 {
         return;
     }
-    let hint = if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
+    // its keys are in the footer; the border keeps the spelling label
+    let hint = if spell_label.is_some() {
+        ""
+    } else if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
         "ctrl-enter save · ctrl-x ctrl-e $EDITOR · esc cancel"
     } else {
         "ctrl-s / alt-enter save · ctrl-x ctrl-e $EDITOR · esc cancel"
@@ -2754,7 +2764,7 @@ fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
         .border_style(fg(LAVENDER))
         .style(Style::default().bg(BASE))
         .title(Line::styled(format!(" {} ", trunc(&ip.title, r.width as usize - 6)), fg(BLUE).bold()))
-        .title_bottom(segs(&[(with_spell(hint, spell_label.as_deref()), OVERLAY0)], LAVENDER));
+        .title_bottom(segs(&[(with_spell(hint, spell_label.as_deref()), SUBTEXT)], LAVENDER));
     f.render_widget(Clear, r);
     let inner = block.inner(r);
     f.render_widget(block, r);
