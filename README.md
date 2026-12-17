@@ -119,6 +119,12 @@ in `~/.config/lazyissue/jira-token` (readable only by you), or set `$JIRA_TOKEN`
 read -rs T && printf %s "$T" > ~/.config/lazyissue/jira-token && chmod 600 ~/.config/lazyissue/jira-token
 ```
 
+**Allowed hosts.** The Jira `url` can come from a committed `.lazyissue.toml`, so lazyissue
+sends your token only to hosts you allowed. The first time a config names a host, it asks
+in the terminal (`Send your Jira token to jira.example.com? [y/N]`) and remembers a yes in
+`~/.config/lazyissue/jira-hosts` (one host per line, `host:port` for another port). Without
+a terminal to ask on, it stops and names the line to add.
+
 **Config.** A `.lazyissue.toml` in your project folder selects what to load. The `scope` is a
 JQL query, and lazyissue never touches anything outside it:
 

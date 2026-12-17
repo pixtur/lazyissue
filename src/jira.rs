@@ -49,6 +49,58 @@ pub fn get_token() -> Result<String> {
     Ok(t)
 }
 
+/// The hosts the token may be sent to, one per line: `~/.config/lazyissue/jira-hosts`.
+/// `jira.url` may come from a committed `.lazyissue.toml`; without this list, cloning a
+/// repository with a changed url and starting lazyissue would hand the token to that host.
+pub fn hosts_path() -> Option<std::path::PathBuf> {
+    Some(dirs::config_dir()?.join(crate::cache::APP_DIR).join("jira-hosts"))
+}
+
+/// The host (and port, if any) requests to `url` go to, as reqwest parses it.
+pub fn host_of(url: &str) -> Result<String> {
+    let u = reqwest::Url::parse(url).with_context(|| format!("not a URL: {url}"))?;
+    let host = u.host_str().ok_or_else(|| anyhow!("no host in {url}"))?.to_ascii_lowercase();
+    Ok(match u.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host,
+    })
+}
+
+/// Is `host` on the list (the file's text; `#` starts a comment)?
+fn host_listed(list: &str, host: &str) -> bool {
+    list.lines().map(|l| l.split('#').next().unwrap_or("").trim()).any(|l| l.eq_ignore_ascii_case(host))
+}
+
+/// Before the token goes to a host for the first time, ask (`y` adds it to the list).
+/// Without a terminal to ask on, refuse and say how to allow it.
+pub fn confirm_host(url: &str, path: &std::path::Path, ask: Option<(&mut dyn std::io::BufRead, &mut dyn std::io::Write)>) -> Result<()> {
+    let host = host_of(url)?;
+    let list = std::fs::read_to_string(path).unwrap_or_default();
+    if host_listed(&list, &host) {
+        return Ok(());
+    }
+    let how = format!("add the line `{host}` to {} to allow it", path.display());
+    let Some((input, out)) = ask else {
+        bail!("lazyissue hasn't sent your Jira token to {host} yet: {how}");
+    };
+    write!(out, "The config asks to connect to Jira at {host}.\nSend your Jira token to {host}? [y/N] ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        bail!("not connected to {host}; {how}");
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    if !list.is_empty() && !list.ends_with('\n') {
+        writeln!(f)?;
+    }
+    writeln!(f, "{host}")?;
+    Ok(())
+}
+
 pub struct Client {
     http: reqwest::Client,
     base: String,
@@ -2675,6 +2727,44 @@ mod tests {
         sort_sections(&mut cols, &["C".to_string()]);
         let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["C", "B", "A", OFF_BOARD]);
+    }
+
+    /// The token goes only to hosts on the list: a new host is asked for once (and
+    /// remembered), "no" or no terminal refuses. Hosts as reqwest sees them.
+    #[test]
+    fn token_only_to_allowed_hosts() {
+        assert_eq!(host_of("https://Jira.Example.com/").unwrap(), "jira.example.com");
+        assert_eq!(host_of("https://jira.example.com:8443/jira").unwrap(), "jira.example.com:8443");
+        assert_eq!(host_of("https://someone@tracker.example.org/x").unwrap(), "tracker.example.org");
+        assert!(host_listed("# mine\njira.example.com\n", "JIRA.example.com"));
+        assert!(!host_listed("jira.example.com\n", "jira.example.com.evil.example"));
+        assert!(!host_listed("jira.example.com:8443\n", "jira.example.com"));
+
+        let path = std::env::temp_dir().join(format!("lazyissue-test-hosts-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ask = |path: &std::path::Path, url: &str, answer: &str| -> (Result<()>, String) {
+            let mut input = std::io::Cursor::new(answer.as_bytes().to_vec());
+            let mut out = Vec::new();
+            let r = confirm_host(url, path, Some((&mut input, &mut out)));
+            (r, String::from_utf8(out).unwrap())
+        };
+        // without a terminal: refused, the message says how to allow it
+        let err = confirm_host("https://jira.example.com", &path, None).unwrap_err().to_string();
+        assert!(err.contains("add the line `jira.example.com`") && err.contains(&path.display().to_string()), "{err}");
+        // asked; "no" refuses and remembers nothing
+        let (r, said) = ask(&path, "https://jira.example.com", "n\n");
+        assert!(r.is_err() && said.contains("Send your Jira token to jira.example.com?"), "{said}");
+        assert!(!path.exists());
+        // "y": allowed and remembered, no question next time
+        assert!(ask(&path, "https://jira.example.com", "y\n").0.is_ok());
+        let (r, said) = ask(&path, "https://jira.example.com/browse", "");
+        assert!(r.is_ok() && said.is_empty(), "{said}");
+        assert!(confirm_host("https://jira.example.com", &path, None).is_ok());
+        // another host (a changed config) asks again
+        let (r, said) = ask(&path, "https://tracker.example.org", "");
+        assert!(r.is_err() && said.contains("tracker.example.org"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "jira.example.com\n");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

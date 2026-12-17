@@ -56,6 +56,11 @@ All notable changes to lazyissue. The format follows
   `file:` link, a network path (`\\host\share\…`) or a custom handler could open or run a
   file chosen by whoever wrote the issue. Other links show an error instead. The opener
   also no longer reads from the terminal.
+- **Jira: the token goes only to hosts you allowed.** The `url` may come from a committed
+  `.lazyissue.toml`; a cloned repository could name any host and receive your token on the
+  first request. lazyissue now asks once per host (`Send your Jira token to …? [y/N]`)
+  and remembers the yes in `~/.config/lazyissue/jira-hosts`. Without a terminal it
+  refuses and names the line to add. You are asked once after updating.
 - **Editor temp files** (`E`) get a unique name, are created only if no file of that
   name exists (never through a planted link) and, on Linux and macOS, are readable only
   by you. They are removed even when reading them back fails.

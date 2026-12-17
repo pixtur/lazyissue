@@ -84,7 +84,18 @@ fn main() -> Result<()> {
 
     let backend: Arc<dyn Backend> = match target {
         config::Target::GitHub { org, number } => Arc::new(GitHub::new(Client::new(github::get_token()?), org, number)),
-        config::Target::Jira(cfg) => Arc::new(jira::Jira::new(cfg, jira::get_token()?)),
+        config::Target::Jira(cfg) => {
+            // the url may come from a committed config: the token goes only to hosts the
+            // user allowed (asked once per host)
+            let hosts = jira::hosts_path().ok_or_else(|| anyhow::anyhow!("no config folder"))?;
+            let (stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
+            let interactive = std::io::IsTerminal::is_terminal(&stdin) && std::io::IsTerminal::is_terminal(&stdout);
+            let mut input = stdin.lock();
+            let ask: Option<(&mut dyn std::io::BufRead, &mut dyn std::io::Write)> =
+                if interactive { Some((&mut input, &mut stdout)) } else { None };
+            jira::confirm_host(&cfg.url, &hosts, ask)?;
+            Arc::new(jira::Jira::new(cfg, jira::get_token()?))
+        }
     };
     let rt = tokio::runtime::Runtime::new()?;
     let (msg_tx, mut msg_rx) = unbounded_channel::<Msg>();
