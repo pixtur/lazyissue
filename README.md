@@ -419,9 +419,12 @@ can edit it right away. Add a description with `e`.
 - Edits are applied locally **at once** and queued. The queue runs strictly in order
   against the GitHub API. The footer shows how many are still syncing.
 - **`u` undoes** the last action (a whole action, e.g. a group move of ten issues, or
-  milestone + done from `D`). The undo is synced too.
+  milestone + done from `D`). The undo is synced too. If an issue of that action was
+  changed by someone else since (seen in a refresh), the undo is refused instead of
+  overwriting their change. The last 200 actions can be undone.
 - If a sync fails, the error is shown and the project is reloaded from GitHub so you
-  never look at a state that doesn't exist.
+  never look at a state that doesn't exist. Later changes in the queue are not sent
+  until that reload is done (they would build on the one that failed).
 - The project is cached locally for **instant startup**. A background refresh runs right
   after start, every **5 minutes**, and on **`R`**. A refresh never overwrites edits that
   are still syncing; it waits for them.

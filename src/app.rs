@@ -298,6 +298,60 @@ const ASK_LOSS: u8 = 1; // the description would lose markup
 const ASK_MANY: u8 = 2; // more than `CONFIRM_OVER` issues
 const ASK_RATE: u8 = 4; // the rate limit is reached
 
+/// Undo steps kept; older ones are dropped.
+const MAX_UNDO: usize = 200;
+
+/// One undo step: the inverse changes, and (for backends that don't refuse stale writes
+/// themselves) the state of each touched field right after the edit, to refuse an undo
+/// that would overwrite a change made by someone else since. `None`: not checked.
+pub struct UndoGroup {
+    changes: Vec<Change>,
+    after: Vec<Option<String>>,
+}
+
+/// The value of the field a change sets, as text to compare (`None`: not compared).
+/// Lists are sorted: the tracker may return them in another order.
+fn field_state(p: &Project, c: &Change) -> Option<String> {
+    if matches!(c, Change::Move { .. } | Change::Link { .. }) {
+        return None;
+    }
+    let id = change_item(c)?;
+    let it = p.items.iter().find(|i| &i.id == id)?;
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    Some(match c {
+        Change::Status { .. } => format!("{:?}", it.status),
+        Change::Size { .. } => format!("{:?}", it.size),
+        Change::Milestone { .. } => format!("{:?}", it.milestone),
+        Change::Versions { .. } => format!("{:?} {:?}", it.milestone, sorted(it.versions.clone())),
+        Change::IssueType { .. } => format!("{:?}", it.issue_type),
+        Change::Labels { .. } => format!("{:?}", sorted(it.labels.iter().map(|l| l.name.clone()).collect())),
+        Change::Assignee { .. } => format!("{:?}", it.assignees),
+        Change::Closed { .. } => format!("{}", it.closed),
+        _ => format!("{}\n{}", it.title, it.body.replace("\r\n", "\n")),
+    })
+}
+
+/// The issue a change is about (None: a milestone).
+fn change_item(c: &Change) -> Option<&String> {
+    match c {
+        Change::Status { item, .. }
+        | Change::Size { item, .. }
+        | Change::Milestone { item, .. }
+        | Change::Versions { item, .. }
+        | Change::IssueType { item, .. }
+        | Change::Labels { item, .. }
+        | Change::Assignee { item, .. }
+        | Change::Closed { item, .. }
+        | Change::Move { item, .. }
+        | Change::Text { item, .. }
+        | Change::Link { item, .. } => Some(item),
+        Change::MilestoneOpen { .. } => None,
+    }
+}
+
 /// An edit waiting for "y".
 pub struct Confirm {
     /// First line: the question; more lines: details.
@@ -307,8 +361,8 @@ pub struct Confirm {
     /// Which question this is, and which were answered before it.
     ask: u8,
     answered: u8,
-    /// Raised by `u`: "no" puts the group back on the undo stack.
-    from_undo: bool,
+    /// Raised by `u`: "no" puts the group back on the undo stack (with these states).
+    from_undo: Option<Vec<Option<String>>>,
 }
 /// Rows changed from outside light up this long.
 pub const REMOTE_FLASH: Duration = Duration::from_millis(2000);
@@ -606,7 +660,7 @@ pub struct App {
     pub help: bool,
     pub message: Option<(String, bool, Instant)>,
     pub pending: usize,
-    undo: Vec<Vec<Change>>,
+    undo: Vec<UndoGroup>,
     pub comments: HashMap<String, CommentState>,
     last_focus_id: Option<String>,
     focus_since: Instant,
@@ -675,8 +729,9 @@ pub struct App {
     /// The questions answered with "y" for the edit being applied (`ASK_*` bits): each
     /// is asked on its own, one after the other, and a "y" answers only that one.
     confirmed: u8,
-    /// `undo` is applying a group: a question it raises remembers that, so "no" keeps it.
-    undoing: bool,
+    /// `undo` is applying a group (its field states): a question it raises remembers
+    /// that, so "no" keeps it.
+    undoing: Option<Vec<Option<String>>>,
     /// The sync worker stopped after an error: later changes are not sent until the
     /// next reload (shared with the worker).
     pub sync_stopped: Arc<std::sync::atomic::AtomicBool>,
@@ -802,7 +857,7 @@ impl App {
             write_times: Vec::new(),
             confirm: None,
             confirmed: 0,
-            undoing: false,
+            undoing: None,
             sync_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             not_sent: 0,
             poll_supported: true,
@@ -2044,7 +2099,7 @@ impl App {
             }
         };
         for group in self.undo.iter_mut() {
-            for c in group.iter_mut() {
+            for c in group.changes.iter_mut() {
                 match c {
                     Change::Status { item, .. }
                     | Change::Size { item, .. }
@@ -2411,7 +2466,11 @@ impl App {
         let n = inverses.len();
         if record_undo && n > 0 {
             inverses.reverse();
-            self.undo.push(inverses);
+            let after = match &self.project {
+                Some(p) if !self.backend.refuses_stale_writes() => inverses.iter().map(|c| field_state(p, c)).collect(),
+                _ => vec![None; n],
+            };
+            self.push_undo(UndoGroup { changes: inverses, after });
         }
         self.clamp_cursor();
         if let Some(id) = followed.filter(|_| n > 0) {
@@ -2426,21 +2485,43 @@ impl App {
 
     /// Hold an edit until the user answers `question` (one of the `ASK_*` bits).
     fn ask(&mut self, ask: u8, question: String, changes: Vec<Change>, record_undo: bool) {
-        self.confirm = Some(Confirm { question, changes, record_undo, ask, answered: self.confirmed, from_undo: self.undoing });
+        self.confirm = Some(Confirm { question, changes, record_undo, ask, answered: self.confirmed, from_undo: self.undoing.clone() });
+    }
+
+    fn push_undo(&mut self, group: UndoGroup) {
+        self.undo.push(group);
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
     }
 
     fn undo(&mut self) {
-        match self.undo.pop() {
-            Some(group) => {
-                self.undoing = true;
-                let n = self.apply_group(group, false);
-                self.undoing = false;
-                // a question first: "Undone" only once it is answered
-                if self.confirm.is_none() {
-                    self.info(format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }));
+        let Some(UndoGroup { changes, after }) = self.undo.pop() else {
+            return self.info("Nothing to undo");
+        };
+        // fields that changed since the edit (someone else, or a reload): undoing would
+        // overwrite that change, so the whole step is refused
+        let mut stale: Vec<String> = Vec::new();
+        if let Some(p) = &self.project {
+            for (c, was) in changes.iter().zip(&after) {
+                let Some(was) = was else { continue };
+                if field_state(p, c).as_ref() != Some(was) {
+                    if let Some(id) = change_item(c).filter(|id| !stale.contains(id)) {
+                        stale.push(id.clone());
+                    }
                 }
             }
-            None => self.info("Nothing to undo"),
+        }
+        if !stale.is_empty() {
+            let subject = self.subject(&stale);
+            return self.error(format!("Not undone: {subject} changed since (undoing would overwrite that)"));
+        }
+        self.undoing = Some(after);
+        let n = self.apply_group(changes, false);
+        self.undoing = None;
+        // a question first: "Undone" only once it is answered
+        if self.confirm.is_none() {
+            self.info(format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }));
         }
     }
 
@@ -4432,16 +4513,17 @@ impl App {
                     self.write_times.clear();
                 }
                 self.confirmed = answered | ask;
+                let was_undo = from_undo.is_some();
                 self.undoing = from_undo;
                 let n = self.apply_group(changes, record_undo);
                 self.confirmed = 0;
-                self.undoing = false;
+                self.undoing = None;
                 if self.confirm.is_none() {
-                    self.info(if from_undo { format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }) } else { "Sent".into() });
+                    self.info(if was_undo { format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }) } else { "Sent".into() });
                 }
-            } else if from_undo {
+            } else if let Some(after) = from_undo {
                 // nothing happened: the undo stays available
-                self.undo.push(changes);
+                self.push_undo(UndoGroup { changes, after });
                 self.info("Not undone");
             } else {
                 self.info("Not sent");
@@ -5287,10 +5369,18 @@ fn apply_change(p: &mut Project, c: Change) -> Result<Applied, String> {
             if add.is_empty() && rem.is_empty() {
                 return Ok(None);
             }
-            let id_of = |n: &String| repo.labels.iter().find(|l| &l.name == n).map(|l| l.id.clone());
+            // a label without an id can't be sent: refuse, instead of showing a change
+            // that never reaches the tracker
+            let id_of = |n: &&String| {
+                repo.labels
+                    .iter()
+                    .find(|l| &l.name == *n)
+                    .map(|l| l.id.clone())
+                    .ok_or_else(|| format!("label '{n}' isn't in the loaded labels of {}", repo.name))
+            };
             let mut ops = Vec::new();
-            let add_ids: Vec<String> = add.iter().filter_map(|n| id_of(n)).collect();
-            let rem_ids: Vec<String> = rem.iter().filter_map(|n| id_of(n)).collect();
+            let add_ids: Vec<String> = add.iter().map(id_of).collect::<Result<_, _>>()?;
+            let rem_ids: Vec<String> = rem.iter().map(id_of).collect::<Result<_, _>>()?;
             if !add_ids.is_empty() {
                 ops.push(RemoteOp::AddLabels { content_id: cid.clone(), label_ids: add_ids });
             }
@@ -6753,6 +6843,47 @@ mod tests {
         a.on_key(k('r'));
         assert!(a.input.is_none(), "title is not on the field allowlist");
         assert!(sent_ops().is_empty());
+    }
+
+    /// Undo would overwrite a change someone else made since (a tracker without its own
+    /// check): refused, and the step dropped. Unchanged issues undo as before.
+    #[test]
+    fn undo_refused_after_an_outside_change() {
+        let (mut a, _rt) = app(&["A", "B"]);
+        let set = |a: &mut App, id: &str, to: &str| {
+            a.apply_group(vec![Change::Milestone { item: id.into(), to: Some(to.into()) }], true);
+        };
+        let ms = |a: &App, id: &str| a.project.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().milestone.clone();
+        set(&mut a, "A", "v2");
+        set(&mut a, "B", "v2");
+        // a reload: someone moved B on to another milestone, A came back as we left it
+        let mut p = a.project.clone().unwrap();
+        p.items.iter_mut().find(|i| i.id == "B").unwrap().milestone = Some("v3".into());
+        a.pending = 0; // both changes were sent
+        a.on_msg(Msg::Loaded(Ok(p)));
+        assert_eq!(ms(&a, "B").as_deref(), Some("v3"));
+        let k = |c: char| KeyEvent::from(KeyCode::Char(c));
+        a.on_key(k('u'));
+        assert_eq!(ms(&a, "B").as_deref(), Some("v3"), "the outside change stays");
+        assert!(a.message.as_ref().unwrap().0.starts_with("Not undone"), "{:?}", a.message);
+        // the next step (A) is untouched since: undone
+        a.on_key(k('u'));
+        assert_eq!(ms(&a, "A").as_deref(), Some("v1"));
+    }
+
+    /// A label the repository's list doesn't have can't be sent: the change is refused,
+    /// not shown locally and silently left out of the remote ops.
+    #[test]
+    fn unknown_label_is_refused_not_dropped() {
+        let (mut a, _rt) = app(&["A"]);
+        let p = a.project.as_mut().unwrap();
+        p.repos[0].labels = vec![LabelDef { id: "L1".into(), name: "ui".into(), color: "fff".into() }];
+        p.items[0].content_id = Some("I_A".into());
+        let ok = apply_change(p, Change::Labels { item: "A".into(), to: vec!["ui".into()] }).unwrap().unwrap();
+        assert!(matches!(&ok.1[..], [RemoteOp::AddLabels { label_ids, .. }] if label_ids == &["L1".to_string()]));
+        let err = apply_change(p, Change::Labels { item: "A".into(), to: vec!["ui".into(), "beyond-page".into()] }).err().unwrap();
+        assert!(err.contains("beyond-page") && err.contains("o/r"), "{err}");
+        assert_eq!(p.items[0].labels.len(), 1, "nothing changed locally");
     }
 
     /// Each question is answered on its own: "y" to "many issues" doesn't skip the rate
@@ -8261,7 +8392,7 @@ mod tests {
         let it = a.project.as_ref().unwrap().items.iter().find(|i| i.id == "PVTI_new").expect("renamed");
         assert_eq!((it.number, it.content_id.as_deref(), it.closed), (Some(1200), Some("I_real"), true));
         assert!(a.project.as_ref().unwrap().items.iter().all(|i| !i.id.starts_with("tmp:")));
-        assert!(a.undo.iter().flatten().all(|c| !format!("{c:?}").contains("tmp:")));
+        assert!(a.undo.iter().flat_map(|g| &g.changes).all(|c| !format!("{c:?}").contains("tmp:")));
     }
 
     #[test]

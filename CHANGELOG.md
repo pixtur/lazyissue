@@ -82,6 +82,16 @@ All notable changes to lazyissue. The format follows
 - **Undo survives "no".** When `u` asks first (many issues, rate limit) and you answer
   no, the undo stays available; before, it was gone. The toast says "Undone" only once
   the undo was actually applied.
+- **Undo doesn't overwrite other people's changes (GitHub).** An undo whose issues were
+  changed by someone else since (seen in a refresh) is refused with a message. Jira
+  already refused such writes. Undo keeps the last 200 actions.
+- **GitHub: labels that can't be sent are refused.** A label missing from the loaded
+  labels of the repository was shown on the issue but left out of the change sent to
+  GitHub. Such an edit is now refused with an error. Repositories with 100 or more
+  labels or milestones (only the first 100 are loaded) get a warning.
+- **New issues and later changes:** the placeholder id of an issue created in this
+  session is replaced in later changes only where an issue is named, no longer in a
+  title, description or comment that happens to contain the same text.
 - **Jira bold inside words:** Jira's brace markers (`{*}`, `{_}`, `{-}`, …), as in
   `*Expected{*}:*`, now render as plain bold / italic / strikethrough instead of showing
   `{**}`. Comments put bold and strikethrough inside a word in the brace form Jira needs.

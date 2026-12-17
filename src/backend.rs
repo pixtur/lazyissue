@@ -3,7 +3,6 @@
 
 use crate::model::{Comment, Item, Milestone, Project};
 use anyhow::Result;
-use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -59,6 +58,12 @@ pub trait Backend: Send + Sync {
     /// (`- ` as now, `+ ` as sent), so the app can ask first. None: nothing is lost.
     fn body_loss(&self, _content_id: &str) -> Option<Vec<String>> {
         None
+    }
+    /// Does every write compare the issue with the tracker first and refuse it when
+    /// someone else changed it since it was loaded? If not, the app refuses an undo of
+    /// an issue whose fields changed since the edit (it would overwrite that change).
+    fn refuses_stale_writes(&self) -> bool {
+        false
     }
     /// Writes per minute before the app asks for confirmation (None: no limit).
     fn writes_per_minute(&self) -> Option<usize> {
@@ -211,25 +216,72 @@ pub struct Created {
 }
 
 impl RemoteOp {
-    /// Replace placeholder ids (from issues created earlier in this session) by real ones.
-    pub fn translate(self, ids: &std::collections::HashMap<String, String>) -> RemoteOp {
-        if ids.is_empty() {
-            return self;
+    /// The fields that name an issue (item or content id) and so may hold the placeholder
+    /// id of an issue created earlier in this session. Titles, bodies, comments, labels
+    /// and other ids never do.
+    fn issue_ids_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            RemoteOp::CreateIssue { after_id, .. } => after_id.iter_mut().collect(),
+            RemoteOp::SetSelect { item_id, .. } => vec![item_id],
+            RemoteOp::Move { item_id, after_id, before_id, .. } => {
+                let mut v = vec![item_id];
+                v.extend(after_id.iter_mut());
+                v.extend(before_id.iter_mut());
+                v
+            }
+            RemoteOp::AddLink { content_id, other, .. } => vec![content_id, other],
+            RemoteOp::SetMilestone { content_id, .. }
+            | RemoteOp::SetIssueType { content_id, .. }
+            | RemoteOp::AddLabels { content_id, .. }
+            | RemoteOp::SetVersions { content_id, .. }
+            | RemoteOp::RemoveLabels { content_id, .. }
+            | RemoteOp::SetClosed { content_id, .. }
+            | RemoteOp::UpdateText { content_id, .. }
+            | RemoteOp::AddComment { content_id, .. }
+            | RemoteOp::SetAssignee { content_id, .. }
+            | RemoteOp::Transition { content_id, .. } => vec![content_id],
+            RemoteOp::SetMilestoneOpen { .. } => vec![],
         }
-        fn walk(v: &mut Value, ids: &std::collections::HashMap<String, String>) {
-            match v {
-                Value::String(s) => {
-                    if let Some(real) = ids.get(s.as_str()) {
-                        *s = real.clone();
-                    }
-                }
-                Value::Array(a) => a.iter_mut().for_each(|x| walk(x, ids)),
-                Value::Object(o) => o.values_mut().for_each(|x| walk(x, ids)),
-                _ => {}
+    }
+
+    /// Replace placeholder ids (from issues created earlier in this session) by real ones,
+    /// in the fields that name an issue only.
+    pub fn translate(mut self, ids: &std::collections::HashMap<String, String>) -> RemoteOp {
+        for id in self.issue_ids_mut() {
+            if let Some(real) = ids.get(id.as_str()) {
+                *id = real.clone();
             }
         }
-        let Ok(mut v) = serde_json::to_value(&self) else { return self };
-        walk(&mut v, ids);
-        serde_json::from_value(v).unwrap_or(self)
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the fields that name an issue are translated: a title, body or comment that
+    /// happens to equal a placeholder id stays as typed.
+    #[test]
+    fn translate_touches_issue_ids_only() {
+        let ids: std::collections::HashMap<String, String> =
+            [("new-1".to_string(), "PROJ-7".to_string()), ("item-1".to_string(), "PVTI_9".to_string())].into();
+        let RemoteOp::AddComment { content_id, body } = RemoteOp::AddComment { content_id: "new-1".into(), body: "new-1".into() }.translate(&ids)
+        else {
+            unreachable!()
+        };
+        assert_eq!((content_id.as_str(), body.as_str()), ("PROJ-7", "new-1"));
+        let RemoteOp::UpdateText { content_id, title, body, .. } =
+            RemoteOp::UpdateText { content_id: "new-1".into(), is_pr: false, title: "new-1".into(), body: "item-1".into() }.translate(&ids)
+        else {
+            unreachable!()
+        };
+        assert_eq!((content_id.as_str(), title.as_str(), body.as_str()), ("PROJ-7", "new-1", "item-1"));
+        let op = RemoteOp::Move { project_id: "item-1".into(), item_id: "item-1".into(), after_id: Some("item-1".into()), before_id: None };
+        let RemoteOp::Move { project_id, item_id, after_id, .. } = op.translate(&ids) else { unreachable!() };
+        assert_eq!((project_id.as_str(), item_id.as_str(), after_id.as_deref()), ("item-1", "PVTI_9", Some("PVTI_9")));
+        let op = RemoteOp::AddLink { content_id: "PROJ-1".into(), other: "new-1".into(), link_type: "new-1".into(), outward: true };
+        let RemoteOp::AddLink { other, link_type, .. } = op.translate(&ids) else { unreachable!() };
+        assert_eq!((other.as_str(), link_type.as_str()), ("PROJ-7", "new-1"));
     }
 }

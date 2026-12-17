@@ -99,6 +99,9 @@ fn setup_info_from(d: &Value, owner: &str) -> crate::setup::SetupInfo {
     }
 }
 
+/// Milestones and labels of a repository come in one page of this size (`REPO_QUERY`).
+const REPO_LIST_PAGE: usize = 100;
+
 const REPO_QUERY: &str = r#"
 query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ id
   milestones(first:100, states:[OPEN,CLOSED]){ nodes{ id number title state } }
@@ -304,12 +307,19 @@ impl Client {
         repo_names.sort();
         repo_names.dedup();
         let mut repos = Vec::new();
+        let mut warnings = Vec::new();
         for full in repo_names {
             let Some((owner, name)) = full.split_once('/') else { continue };
             let d = self
                 .graphql(REPO_QUERY, json!({"owner": owner, "name": name}))
                 .await?;
             let r = &d["repository"];
+            // the query fetches one page: say so when a list may be cut off
+            for list in ["milestones", "labels"] {
+                if nodes(r, list).count() >= REPO_LIST_PAGE {
+                    warnings.push(format!("{full}: only the first {REPO_LIST_PAGE} {list} are loaded"));
+                }
+            }
             repos.push(RepoMeta {
                 id: s(r, "id").unwrap_or_default(),
                 name: full.clone(),
@@ -358,6 +368,7 @@ impl Client {
             items,
             viewer: meta["viewer"]["login"].as_str().unwrap_or("me").to_string(),
             issue_types,
+            warnings,
             ..Default::default()
         })
     }

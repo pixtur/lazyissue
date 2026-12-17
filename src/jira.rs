@@ -1611,6 +1611,10 @@ impl Backend for Jira {
     fn check_write(&self, content_id: &str, field: &str) -> Result<(), String> {
         self.allowed(content_id, field)
     }
+    /// Every write that can be undone checks `updated` (and the old value) first.
+    fn refuses_stale_writes(&self) -> bool {
+        true
+    }
     fn writes_per_minute(&self) -> Option<usize> {
         self.cfg.writes.enabled.then_some(self.cfg.writes.per_minute)
     }
