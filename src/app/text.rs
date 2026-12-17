@@ -1,7 +1,19 @@
 //! A small text editor for the input boxes, and helpers for issue lists in a title.
 use super::*;
 
-/// Minimal single-buffer text editor (cursor in chars).
+/// How many undo steps a text box keeps.
+const TEXT_UNDO: usize = 200;
+
+/// The kind of an edit, for grouping undo steps: typing a word and a run of
+/// Backspace / Delete are one step each; everything else is a step of its own.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum EditKind {
+    Typing,
+    Deleting,
+    Other,
+}
+
+/// Minimal single-buffer text editor (cursor in chars), with undo and redo.
 #[derive(Default)]
 pub struct TextInput {
     pub chars: Vec<char>,
@@ -9,33 +21,93 @@ pub struct TextInput {
     /// Column kept by up/down: (the cursor and text length it belongs to, column).
     /// Any other move or edit changes one of them and so forgets it.
     goal: Option<(usize, usize, usize)>,
+    /// Earlier states (text, cursor) for undo, newest last; undone states for redo.
+    undo: Vec<(Vec<char>, usize)>,
+    redo: Vec<(Vec<char>, usize)>,
+    /// The kind of the open undo step: the next edit of this kind joins it.
+    open: Option<EditKind>,
 }
 
 impl TextInput {
     pub fn new(s: &str) -> Self {
         let chars: Vec<char> = s.chars().collect();
-        Self { cursor: chars.len(), chars, goal: None }
+        Self { cursor: chars.len(), chars, ..Default::default() }
     }
     pub fn text(&self) -> String {
         self.chars.iter().collect()
     }
+    /// Before an edit: remember the state for undo, unless the edit continues the open
+    /// step (more typing, more deleting). Forgets what was undone.
+    fn record(&mut self, kind: EditKind) {
+        if kind == EditKind::Other || self.open != Some(kind) {
+            self.undo.push((self.chars.clone(), self.cursor));
+            if self.undo.len() > TEXT_UNDO {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.open = (kind != EditKind::Other).then_some(kind);
+    }
+    /// A move ends the open undo step.
+    fn moved(&mut self) {
+        self.open = None;
+    }
+    /// Back to the state before the last step; false if there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some(state) = self.undo.pop() else { return false };
+        self.redo.push((std::mem::take(&mut self.chars), self.cursor));
+        (self.chars, self.cursor) = state;
+        self.open = None;
+        true
+    }
+    /// Again the step last undone; false if there is none.
+    pub fn redo(&mut self) -> bool {
+        let Some(state) = self.redo.pop() else { return false };
+        self.undo.push((std::mem::take(&mut self.chars), self.cursor));
+        (self.chars, self.cursor) = state;
+        self.open = None;
+        true
+    }
+    /// Replace the whole text (from the external editor, a completion), as one undo step.
+    pub fn replace(&mut self, chars: Vec<char>, cursor: usize) {
+        if chars == self.chars {
+            self.cursor = cursor.min(chars.len());
+            return;
+        }
+        self.record(EditKind::Other);
+        self.cursor = cursor.min(chars.len());
+        self.chars = chars;
+    }
     /// Returns true if the key was consumed.
     pub(super) fn key(&mut self, k: KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
+            KeyCode::Char('z') | KeyCode::Char('Z') if ctrl && shift => {
+                self.redo();
+            }
+            KeyCode::Char('z') if ctrl => {
+                self.undo();
+            }
+            KeyCode::Char('y') if ctrl => {
+                self.redo();
+            }
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(self.chars.len()),
             KeyCode::Home => self.cursor = self.line_start(self.cursor),
             KeyCode::Char('a') if ctrl => self.cursor = self.line_start(self.cursor),
             KeyCode::End => self.cursor = self.line_end(self.cursor),
+            KeyCode::Char('e') if ctrl => self.cursor = self.line_end(self.cursor),
             KeyCode::Backspace => {
                 if self.cursor > 0 {
+                    self.record(EditKind::Deleting);
                     self.cursor -= 1;
                     self.chars.remove(self.cursor);
                 }
             }
             KeyCode::Delete => {
                 if self.cursor < self.chars.len() {
+                    self.record(EditKind::Deleting);
                     self.chars.remove(self.cursor);
                 }
             }
@@ -47,19 +119,35 @@ impl TextInput {
                 while i > 0 && !self.chars[i - 1].is_whitespace() {
                     i -= 1;
                 }
-                self.chars.drain(i..self.cursor);
-                self.cursor = i;
+                if i < self.cursor {
+                    self.record(EditKind::Other);
+                    self.chars.drain(i..self.cursor);
+                    self.cursor = i;
+                }
             }
             KeyCode::Char('u') if ctrl => {
                 let ls = self.line_start(self.cursor);
-                self.chars.drain(ls..self.cursor);
-                self.cursor = ls;
+                if ls < self.cursor {
+                    self.record(EditKind::Other);
+                    self.chars.drain(ls..self.cursor);
+                    self.cursor = ls;
+                }
             }
             KeyCode::Char(c) if !ctrl => {
+                self.record(EditKind::Typing);
                 self.chars.insert(self.cursor, c);
                 self.cursor += 1;
+                // a word and the space after it are one step
+                if c.is_whitespace() {
+                    self.open = None;
+                }
             }
             _ => return false,
+        }
+        if matches!(k.code, KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End)
+            || (ctrl && matches!(k.code, KeyCode::Char('a') | KeyCode::Char('e')))
+        {
+            self.moved();
         }
         true
     }
@@ -111,21 +199,29 @@ impl TextInput {
             (true, r) => self.col_to_pos(rows[r + 1], col),
         };
         self.goal = Some((self.cursor, self.chars.len(), col));
+        self.moved();
     }
+    /// A new line: like typing a space, it closes the word before it.
     pub(super) fn newline(&mut self) {
+        self.record(EditKind::Typing);
         self.chars.insert(self.cursor, '\n');
         self.cursor += 1;
+        self.open = None;
     }
     /// Replace the line `ls..le` (cursor at its end).
     pub(super) fn set_line(&mut self, ls: usize, le: usize, text: &str) {
+        self.record(EditKind::Other);
         self.chars.splice(ls..le, text.chars());
         self.cursor = ls + text.chars().count();
     }
+    /// Insert text at the cursor (a paste, an indent, a new list item): one undo step.
     pub fn insert(&mut self, text: &str) {
-        for c in text.chars() {
-            self.chars.insert(self.cursor, c);
-            self.cursor += 1;
+        if text.is_empty() {
+            return;
         }
+        self.record(EditKind::Other);
+        self.chars.splice(self.cursor..self.cursor, text.chars());
+        self.cursor += text.chars().count();
     }
     /// Is the cursor on the first / last displayed row?
     pub(super) fn on_edge_row(&self, width: usize, last: bool) -> bool {

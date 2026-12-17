@@ -19,6 +19,18 @@ impl App {
     }
 
     pub(super) fn input_key(&mut self, k: KeyEvent) {
+        // Ctrl+X Ctrl+E (as in bash): continue in $VISUAL / $EDITOR. Ctrl+E alone is
+        // the end of the line. After Ctrl+X any other key works as usual.
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let external = self.input.as_ref().is_some_and(|ip| matches!(ip.kind, InputKind::Comment | InputKind::Body));
+        if std::mem::take(&mut self.ctrl_x) && ctrl && k.code == KeyCode::Char('e') && external {
+            self.compose_external = true;
+            return;
+        }
+        if ctrl && k.code == KeyCode::Char('x') && external {
+            self.ctrl_x = true;
+            return self.info("Ctrl+X: Ctrl+E continues in your editor");
+        }
         if !self.completion_key(k) {
             self.input_key_inner(k);
         }
@@ -60,8 +72,7 @@ impl App {
                     return;
                 }
                 let (chars, cursor) = crate::complete::apply(&t.chars, start, t.cursor, &text);
-                t.chars = chars;
-                t.cursor = cursor;
+                t.replace(chars, cursor);
                 self.completion = None;
             }
         }
@@ -149,7 +160,6 @@ impl App {
             KeyCode::Up => ip.input.up_visual(self.input_wrap),
             KeyCode::Down => ip.input.down_visual(self.input_wrap),
             KeyCode::Enter => self.submit_input(),
-            KeyCode::Char('e') if ctrl && ip.kind == InputKind::Comment => self.compose_external = true,
             _ => {
                 ip.input.key(k);
             }
@@ -265,16 +275,13 @@ impl App {
             }
             KeyCode::Enter if ctrl || alt => self.save_body(),
             KeyCode::Char('s') if ctrl => self.save_body(),
-            KeyCode::Char('e') if ctrl => self.compose_external = true,
             KeyCode::Enter => ip.input.newline(),
             KeyCode::Up => ip.input.up_visual(self.input_wrap),
             KeyCode::Down => ip.input.down_visual(self.input_wrap),
             KeyCode::PageUp => (0..page).for_each(|_| ip.input.up_visual(self.input_wrap)),
             KeyCode::PageDown => (0..page).for_each(|_| ip.input.down_visual(self.input_wrap)),
             KeyCode::Tab => {
-                ip.input.chars.insert(ip.input.cursor, ' ');
-                ip.input.chars.insert(ip.input.cursor, ' ');
-                ip.input.cursor += 2;
+                ip.input.insert("  ");
             }
             _ => {
                 ip.input.key(k);
@@ -302,7 +309,9 @@ impl App {
     /// Text came back from $EDITOR for the input popup.
     pub fn set_input_text(&mut self, text: &str) {
         if let Some(ip) = self.input.as_mut() {
-            ip.input = TextInput::new(text.trim_end());
+            let t: Vec<char> = text.trim_end().chars().collect();
+            let end = t.len();
+            ip.input.replace(t, end); // one undo step: Ctrl+Z brings back the text before
             self.completion = None;
         }
     }

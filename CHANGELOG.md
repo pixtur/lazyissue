@@ -8,6 +8,9 @@ All notable changes to lazyissue. The format follows
 
 ### Added
 
+- **Undo and redo in text boxes:** `Ctrl+Z` undoes a typed word, a run of Backspace /
+  Delete, a paste, a completion or the text back from your editor at a time;
+  `Ctrl+Y` (or `Ctrl+Shift+Z`) redoes.
 - **Issue references are links:** `#123` (GitHub) and `PROJ-123` (Jira, only with the
   project's own keys) in descriptions and comments are underlined like other links. A
   reference to a loaded issue is followed by its title, shaded and shortened, and a
@@ -41,6 +44,8 @@ All notable changes to lazyissue. The format follows
 
 ### Changed
 
+- **`Ctrl+E` is the end of the line** in text boxes, the partner of `Ctrl+A` as in a
+  shell. The external editor moved to **`Ctrl+X Ctrl+E`** (as in bash).
 - **Jira: `x` closes existing issues.** With `status` in the write allowlist, `x` moves the
   selected issues into the board's first *closed* column (by role, not by name) with one of
   Jira's own transitions, loaded right before sending; `u` moves them back. Before, `x`

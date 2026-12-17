@@ -1907,12 +1907,12 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     };
     let hints: &[(&str, &str)] = if let Some(ip) = &app.input {
         if ip.kind == InputKind::Body {
-            &[("ctrl-enter/ctrl-s", "save"), ("enter", "newline"), ("ctrl-e", "$EDITOR"), ("pgup/pgdn", "scroll"), ("esc", "cancel")]
+            &[("ctrl-enter/ctrl-s", "save"), ("enter", "newline"), ("ctrl-x ctrl-e", "$EDITOR"), ("pgup/pgdn", "scroll"), ("esc", "cancel")]
         } else if ip.kind == InputKind::Comment {
             if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
-                &[("ctrl-enter", "send"), ("enter", "newline"), ("ctrl-e", "$EDITOR"), ("esc", "cancel")]
+                &[("ctrl-enter", "send"), ("enter", "newline"), ("ctrl-x ctrl-e", "$EDITOR"), ("esc", "cancel")]
             } else {
-                &[("alt-enter/ctrl-s", "send"), ("enter", "newline"), ("ctrl-e", "$EDITOR"), ("esc", "cancel")]
+                &[("alt-enter/ctrl-s", "send"), ("enter", "newline"), ("ctrl-x ctrl-e", "$EDITOR"), ("esc", "cancel")]
             }
         } else {
             &[("enter", "save"), ("ctrl-u", "clear"), ("esc", "cancel")]
@@ -2252,7 +2252,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("n", "New issue below (on a separator: top of group)"),
         ("r", "Rename (edit title inline)"),
         ("c", "Comment (ctrl/alt-enter or ctrl-s sends)"),
-        ("e", "Edit description inline (ctrl-s save, ctrl-e $EDITOR)"),
+        ("e", "Edit description inline (ctrl-s save, ctrl-x ctrl-e $EDITOR)"),
         ("@  # (typing)", "In comments / descriptions: complete people / issues (tab)"),
         ("E", "Edit title & description in $EDITOR"),
         ("C", "Copy as markdown (incl. loaded comments)"),
@@ -2619,9 +2619,9 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
     let ip = app.input.as_ref().unwrap();
     let hint: &str = match ip.kind {
         InputKind::Comment if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) => {
-            "ctrl-enter send · enter newline · ctrl-e editor"
+            "ctrl-enter send · enter newline · ctrl-x ctrl-e editor"
         }
-        InputKind::Comment => "alt-enter / ctrl-s send · enter newline · ctrl-e editor",
+        InputKind::Comment => "alt-enter / ctrl-s send · enter newline · ctrl-x ctrl-e editor",
         InputKind::NewMilestone => "enter next · esc cancel",
         InputKind::MilestoneDue => "YYYY-MM-DD or empty · enter create",
         InputKind::Rename => "enter save · esc cancel",
@@ -2676,9 +2676,9 @@ fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
     let hint = if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
-        "ctrl-enter save · ctrl-e $EDITOR · esc cancel"
+        "ctrl-enter save · ctrl-x ctrl-e $EDITOR · esc cancel"
     } else {
-        "ctrl-s / alt-enter save · ctrl-e $EDITOR · esc cancel"
+        "ctrl-s / alt-enter save · ctrl-x ctrl-e $EDITOR · esc cancel"
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)

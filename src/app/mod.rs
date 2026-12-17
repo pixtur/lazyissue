@@ -404,7 +404,7 @@ pub struct Drag {
     pub over: Option<usize>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum InputKind {
     Rename,
     Comment,
@@ -519,6 +519,8 @@ pub struct App {
     pub input: Option<InputPopup>,
     /// Main loop should open $EDITOR on the input popup's text.
     pub compose_external: bool,
+    /// Ctrl+X was pressed in a text box: Ctrl+E next opens the external editor.
+    pub ctrl_x: bool,
     clipboard: Option<arboard::Clipboard>,
     /// Tests: what would have gone to the clipboard (text, html). Never the real one.
     #[cfg(test)]
@@ -672,6 +674,7 @@ impl App {
             editor_for: None,
             input: None,
             compose_external: false,
+            ctrl_x: false,
             clipboard: None,
             #[cfg(test)]
             last_copy: None,

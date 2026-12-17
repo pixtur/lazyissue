@@ -569,16 +569,20 @@ code blocks peach, quotes dimmed, `<!-- comments -->` grey.
 | `Ctrl+Enter`, `Alt+Enter`, `Ctrl+S` | Save |
 | `Esc` | Cancel. If you changed something, the first `Esc` warns and the second discards |
 | `↑` `↓` | Move by **displayed** line (long lines wrap) |
-| `Home` / `End`, `Ctrl+A` | Start / end of line |
+| `Home` / `End`, `Ctrl+A` / `Ctrl+E` | Start / end of line |
 | `PgUp` `PgDn` | Page up / down |
 | `Ctrl+U` | Delete to the start of the line |
+| `Ctrl+W` | Delete the word before the cursor |
+| `Ctrl+Z` | Undo: a typed word, a run of deletes, a paste or the text from your editor at a time |
+| `Ctrl+Y`, `Ctrl+Shift+Z` | Redo |
 | `Tab` | Insert two spaces |
-| `Ctrl+E` | Continue in `$VISUAL` / `$EDITOR`; the text comes back into the editor |
+| `Ctrl+X` `Ctrl+E` | Continue in `$VISUAL` / `$EDITOR` (as in bash); the text comes back into the editor, and `Ctrl+Z` brings back what was there before |
 
 ### Comments (`c`)
 
 Same keys as the description editor: `Enter` = new line, **`Ctrl+Enter`** (or `Alt+Enter`,
-`Ctrl+S`) = send, `Esc` = cancel, `Ctrl+E` = continue in your editor. ↑/↓ follow wrapped lines.
+`Ctrl+S`) = send, `Esc` = cancel, `Ctrl+Z` / `Ctrl+Y` = undo / redo, `Ctrl+X Ctrl+E` = continue in your
+editor. ↑/↓ follow wrapped lines.
 
 ### Completion: `@` people, `#` issues
 
@@ -656,7 +660,7 @@ Environment variables:
 | Variable | Effect |
 |---|---|
 | `GITHUB_TOKEN`, `GH_TOKEN` | API token (otherwise `gh auth token`) |
-| `VISUAL`, `EDITOR` | External editor for `E` and `Ctrl+E` (default `vi`, on Windows `notepad`) |
+| `VISUAL`, `EDITOR` | External editor for `E` and `Ctrl+X Ctrl+E` (default `vi`, on Windows `notepad`) |
 | `GP_NO_ICONS=1` | Plain ASCII instead of Nerd Font icons |
 
 ## Terminal setup

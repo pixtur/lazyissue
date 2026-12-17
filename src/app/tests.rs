@@ -645,6 +645,78 @@ fn hash_number_at_line_start_is_no_heading() {
     assert!(lines[1].spans.iter().all(|s| !s.style.add_modifier.contains(Modifier::BOLD)));
 }
 
+/// Undo / redo in a text box: a typed word (with its space) is one step, a run of
+/// Backspace another, a paste another; a move ends a step; a new edit drops the redo.
+#[test]
+fn text_box_undo_redo() {
+    let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let typ = |t: &mut TextInput, s: &str| s.chars().for_each(|c| _ = t.key(KeyEvent::from(KeyCode::Char(c))));
+    let mut t = TextInput::new("");
+    typ(&mut t, "hello world");
+    t.key(KeyEvent::from(KeyCode::Backspace));
+    t.key(KeyEvent::from(KeyCode::Backspace));
+    assert_eq!(t.text(), "hello wor");
+    t.key(ctrl('z'));
+    assert_eq!((t.text().as_str(), t.cursor), ("hello world", 11), "both Backspaces in one step");
+    t.key(ctrl('z'));
+    assert_eq!(t.text(), "hello ");
+    t.key(ctrl('z'));
+    assert_eq!(t.text(), "");
+    t.key(ctrl('z')); // nothing left: no change
+    assert_eq!(t.text(), "");
+    t.key(ctrl('y'));
+    t.key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::CONTROL | KeyModifiers::SHIFT));
+    assert_eq!(t.text(), "hello world", "Ctrl+Y and Ctrl+Shift+Z redo");
+    // a move ends the step: typing after it is undone on its own
+    t.key(KeyEvent::from(KeyCode::Home));
+    typ(&mut t, "Oh");
+    t.key(KeyEvent::from(KeyCode::End));
+    typ(&mut t, "!");
+    t.key(ctrl('z'));
+    assert_eq!(t.text(), "Ohhello world");
+    // a new edit after undo forgets the redo
+    typ(&mut t, "?");
+    assert!(!t.redo());
+    // a paste is one step, a whole new text from outside too
+    t.insert("pasted text");
+    t.replace("from the editor".chars().collect(), 15);
+    t.undo();
+    assert!(t.text().ends_with("pasted text"));
+    t.undo();
+    assert_eq!(t.text(), "Ohhello world?");
+}
+
+/// Ctrl+E is the end of the line (with Ctrl+A the start, as in a shell); Ctrl+X Ctrl+E
+/// continues in the external editor, in comments and descriptions.
+#[test]
+fn ctrl_e_end_of_line_ctrl_x_ctrl_e_editor() {
+    let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    for kind in [InputKind::Comment, InputKind::Body] {
+        let (mut a, _rt) = app(&["A"]);
+        let mut input = TextInput::new("first line\nsecond");
+        input.cursor = 2;
+        a.input = Some(InputPopup { body: TextInput::new(""), in_body: false, kind, item_id: "A".into(), title: "t".into(), input });
+        a.on_key(ctrl('e'));
+        assert_eq!(a.input.as_ref().unwrap().input.cursor, 10, "{kind:?}: end of the first line");
+        assert!(!a.compose_external);
+        a.on_key(ctrl('a'));
+        assert_eq!(a.input.as_ref().unwrap().input.cursor, 0);
+        a.on_key(ctrl('x'));
+        a.on_key(ctrl('e'));
+        assert!(a.compose_external, "{kind:?}: Ctrl+X Ctrl+E opens the editor");
+        // after Ctrl+X another key works as usual
+        a.compose_external = false;
+        a.on_key(ctrl('x'));
+        a.on_key(KeyEvent::from(KeyCode::Char('q')));
+        assert!(!a.compose_external);
+        assert_eq!(a.input.as_ref().unwrap().input.text(), "qfirst line\nsecond");
+        // the text from the editor is one undo step
+        a.set_input_text("from the editor\n");
+        a.on_key(ctrl('z'));
+        assert_eq!(a.input.as_ref().unwrap().input.text(), "qfirst line\nsecond");
+    }
+}
+
 /// Up/down in text boxes keep the screen column, also across a shorter line, and
 /// work in the title box too (by wrapped line).
 #[test]
