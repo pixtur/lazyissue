@@ -75,6 +75,13 @@ All notable changes to lazyissue. The format follows
   file that can't be read is kept as `…-separators.json.broken-<time>` with an error,
   instead of being treated as empty and overwritten by the next save.
 - **Tests no longer write into your cache folder** on Windows and macOS.
+- **Jira: each question before a write is asked on its own.** An edit that would lose
+  description markup, touch more than three issues and exceed `per_minute` asks all three
+  questions, one after the other. Before, one `y` answered all of them, and answering
+  the first one also reset the rate limit.
+- **Undo survives "no".** When `u` asks first (many issues, rate limit) and you answer
+  no, the undo stays available; before, it was gone. The toast says "Undone" only once
+  the undo was actually applied.
 - **Jira bold inside words:** Jira's brace markers (`{*}`, `{_}`, `{-}`, …), as in
   `*Expected{*}:*`, now render as plain bold / italic / strikethrough instead of showing
   `{**}`. Comments put bold and strikethrough inside a word in the brace form Jira needs.

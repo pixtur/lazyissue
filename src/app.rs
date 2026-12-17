@@ -292,6 +292,24 @@ pub const LAND_FADE: Duration = Duration::from_millis(1500);
 pub const FLASH_DURATION: Duration = Duration::from_millis(1500);
 /// One action on more issues than this asks first (read-only backends with writes).
 pub const CONFIRM_OVER: usize = 3;
+
+/// The questions an edit can meet before it is sent, in this order (bits of `App::confirmed`).
+const ASK_LOSS: u8 = 1; // the description would lose markup
+const ASK_MANY: u8 = 2; // more than `CONFIRM_OVER` issues
+const ASK_RATE: u8 = 4; // the rate limit is reached
+
+/// An edit waiting for "y".
+pub struct Confirm {
+    /// First line: the question; more lines: details.
+    pub question: String,
+    changes: Vec<Change>,
+    record_undo: bool,
+    /// Which question this is, and which were answered before it.
+    ask: u8,
+    answered: u8,
+    /// Raised by `u`: "no" puts the group back on the undo stack.
+    from_undo: bool,
+}
 /// Rows changed from outside light up this long.
 pub const REMOTE_FLASH: Duration = Duration::from_millis(2000);
 /// Incremental refresh: changed issues every POLL_EVERY, all keys every KEYS_EVERY.
@@ -652,10 +670,13 @@ pub struct App {
     pub read_only: Option<&'static str>,
     /// When the allowed writes of a read-only backend were sent (for its rate limit).
     write_times: Vec<Instant>,
-    /// An edit waiting for "y" (rate limit, many issues): the question and the changes.
-    pub confirm: Option<(String, Vec<Change>, bool)>,
-    /// The user answered "y": the next `apply_group` doesn't ask again.
-    confirmed: bool,
+    /// An edit waiting for "y" (description loss, many issues, rate limit).
+    pub confirm: Option<Confirm>,
+    /// The questions answered with "y" for the edit being applied (`ASK_*` bits): each
+    /// is asked on its own, one after the other, and a "y" answers only that one.
+    confirmed: u8,
+    /// `undo` is applying a group: a question it raises remembers that, so "no" keeps it.
+    undoing: bool,
     /// The sync worker stopped after an error: later changes are not sent until the
     /// next reload (shared with the worker).
     pub sync_stopped: Arc<std::sync::atomic::AtomicBool>,
@@ -780,7 +801,8 @@ impl App {
             read_only: backend.read_only(),
             write_times: Vec::new(),
             confirm: None,
-            confirmed: false,
+            confirmed: 0,
+            undoing: false,
             sync_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             not_sent: 0,
             poll_supported: true,
@@ -2315,25 +2337,25 @@ impl App {
                 return 0;
             }
             // a description lazyissue can't show whole: ask, and show what else changes
-            if let Some(q) = self.description_loss(&changes).filter(|_| !self.confirmed) {
-                self.confirm = Some((q, changes, record_undo));
+            if let Some(q) = self.description_loss(&changes).filter(|_| self.confirmed & ASK_LOSS == 0) {
+                self.ask(ASK_LOSS, q, changes, record_undo);
                 return 0;
             }
             // one action on many issues: ask, and name them
             let issues = self.changed_keys(&changes);
-            if issues.len() > CONFIRM_OVER && !self.confirmed {
+            if issues.len() > CONFIRM_OVER && self.confirmed & ASK_MANY == 0 {
                 let shown: Vec<&str> = issues.iter().take(6).map(String::as_str).collect();
                 let more = if issues.len() > 6 { format!(" and {} more", issues.len() - 6) } else { String::new() };
                 let q = format!("Change {} issues in the tracker ({}{more})?", issues.len(), shown.join(", "));
-                self.confirm = Some((q, changes, record_undo));
+                self.ask(ASK_MANY, q, changes, record_undo);
                 return 0;
             }
             // rate limit: ask before going on
-            if let Some(max) = self.backend.writes_per_minute().filter(|_| !self.confirmed) {
+            if let Some(max) = self.backend.writes_per_minute().filter(|_| self.confirmed & ASK_RATE == 0) {
                 self.write_times.retain(|t| t.elapsed() < Duration::from_secs(60));
                 if self.write_times.len() >= max {
                     let q = format!("{} writes in the last minute. Send this one too?", self.write_times.len());
-                    self.confirm = Some((q, changes, record_undo));
+                    self.ask(ASK_RATE, q, changes, record_undo);
                     return 0;
                 }
             }
@@ -2402,11 +2424,21 @@ impl App {
         n
     }
 
+    /// Hold an edit until the user answers `question` (one of the `ASK_*` bits).
+    fn ask(&mut self, ask: u8, question: String, changes: Vec<Change>, record_undo: bool) {
+        self.confirm = Some(Confirm { question, changes, record_undo, ask, answered: self.confirmed, from_undo: self.undoing });
+    }
+
     fn undo(&mut self) {
         match self.undo.pop() {
             Some(group) => {
+                self.undoing = true;
                 let n = self.apply_group(group, false);
-                self.info(format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }));
+                self.undoing = false;
+                // a question first: "Undone" only once it is answered
+                if self.confirm.is_none() {
+                    self.info(format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }));
+                }
             }
             None => self.info("Nothing to undo"),
         }
@@ -4391,14 +4423,26 @@ impl App {
     }
 
     fn on_key_inner(&mut self, k: KeyEvent) {
-        // A pending question (rate limit): "y" applies the edit, any other key drops it.
-        if let Some((_, changes, undo)) = self.confirm.take() {
+        // A pending question: "y" answers it (the edit may still meet the next question),
+        // any other key drops the edit.
+        if let Some(Confirm { changes, record_undo, ask, answered, from_undo, .. }) = self.confirm.take() {
             if k.code == KeyCode::Char('y') {
-                self.write_times.clear();
-                self.confirmed = true;
-                self.apply_group(changes, undo);
-                self.confirmed = false;
-                self.info("Sent");
+                if ask == ASK_RATE {
+                    // a new minute starts: the next `writes_per_minute` writes go without asking
+                    self.write_times.clear();
+                }
+                self.confirmed = answered | ask;
+                self.undoing = from_undo;
+                let n = self.apply_group(changes, record_undo);
+                self.confirmed = 0;
+                self.undoing = false;
+                if self.confirm.is_none() {
+                    self.info(if from_undo { format!("Undone ({n} change{})", if n == 1 { "" } else { "s" }) } else { "Sent".into() });
+                }
+            } else if from_undo {
+                // nothing happened: the undo stays available
+                self.undo.push(changes);
+                self.info("Not undone");
             } else {
                 self.info("Not sent");
                 // an edited description goes back into the editor: nothing typed is lost
@@ -6592,7 +6636,7 @@ mod tests {
             a.selected.insert(id.into());
         }
         a.on_key(k('x'));
-        let q = a.confirm.as_ref().expect("asks first").0.clone();
+        let q = a.confirm.as_ref().expect("asks first").question.clone();
         assert!(q.contains("4 issues") && q.contains("OPS-11") && q.contains("OPS-14"), "{q}");
         assert!(sent_ops().is_empty());
         assert_eq!(st(&a, "A").as_deref(), Some("Building"), "nothing changes before the answer");
@@ -6692,7 +6736,7 @@ mod tests {
         }
         focus(&mut a, "E");
         a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)); // to the bottom
-        let q = a.confirm.as_ref().expect("asks first").0.clone();
+        let q = a.confirm.as_ref().expect("asks first").question.clone();
         assert!(q.contains("4 issues") && q.contains("PROJ-1") && q.contains("PROJ-4"), "{q}");
         a.on_key(k('n'));
         assert_eq!(layout(&a), "A B C D E F");
@@ -6709,6 +6753,76 @@ mod tests {
         a.on_key(k('r'));
         assert!(a.input.is_none(), "title is not on the field allowlist");
         assert!(sent_ops().is_empty());
+    }
+
+    /// Each question is answered on its own: "y" to "many issues" doesn't skip the rate
+    /// limit. "No" to a question raised by undo keeps the undo.
+    #[test]
+    fn questions_one_at_a_time_and_undo_survives_no() {
+        let (mut a, _rt) = app(&["A", "B", "C", "D", "E"]);
+        let keys = ["SHOP-1", "SHOP-2", "SHOP-3", "SHOP-4", "SHOP-5"];
+        let cfg = crate::config::JiraConfig {
+            url: "https://jira.example.com".into(),
+            scope: "project = SHOP".into(),
+            fields: Default::default(),
+            create: Default::default(),
+            board: None,
+            writes: crate::config::JiraWrites {
+                enabled: true,
+                issues: vec!["*".into()],
+                fields: vec!["rank".into()],
+                per_minute: 1,
+                ..Default::default()
+            },
+        };
+        let backend = crate::jira::Jira::new(cfg, "t".into());
+        a.read_only = backend.read_only();
+        a.backend = Arc::new(backend);
+        for (it, key) in a.project.as_mut().unwrap().items.iter_mut().zip(keys) {
+            it.content_id = Some(key.into());
+            it.key = Some(key.into());
+        }
+        a.focus = Focus::List;
+        sent_ops();
+        let k = |c: char| KeyEvent::from(KeyCode::Char(c));
+        let question = |a: &App| a.confirm.as_ref().map(|c| c.question.clone()).unwrap_or_default();
+        // one write: the minute's limit is reached
+        focus(&mut a, "A");
+        a.on_key(k('J'));
+        assert_eq!(sent_ops().len(), 1);
+        // four issues: first "many issues", then, separately, the rate limit
+        a.undo.clear();
+        for id in ["A", "B", "C", "D"] {
+            a.selected.insert(id.into());
+        }
+        focus(&mut a, "E");
+        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        assert!(question(&a).contains("4 issues"), "{}", question(&a));
+        a.on_key(k('y'));
+        assert!(question(&a).contains("writes in the last minute"), "the rate limit still asks: {}", question(&a));
+        assert!(sent_ops().is_empty());
+        a.on_key(k('y'));
+        assert_eq!(sent_ops().len(), 4);
+        let moved = layout(&a);
+        assert_eq!(a.undo.len(), 1);
+        // undo asks; "no" keeps it on the stack and changes nothing
+        a.selected.clear();
+        a.on_key(k('u'));
+        assert!(question(&a).contains("4 issues"), "{}", question(&a));
+        a.on_key(k('n'));
+        assert_eq!(layout(&a), moved);
+        assert_eq!(a.undo.len(), 1, "the undo is still there");
+        assert!(sent_ops().is_empty());
+        // ... and works when answered
+        a.on_key(k('u'));
+        a.on_key(k('y'));
+        if a.confirm.is_some() {
+            a.on_key(k('y')); // the rate limit
+        }
+        assert_ne!(layout(&a), moved);
+        assert!(a.undo.is_empty());
+        assert_eq!(sent_ops().len(), 4);
+        assert!(a.message.as_ref().unwrap().0.starts_with("Undone"), "{:?}", a.message);
     }
 
     /// Jira with milestone and label writes: the milestone replaces the release version
@@ -7450,7 +7564,7 @@ mod tests {
         assert!(a.message.as_ref().unwrap().0.contains("can't show"), "warned when opening: {:?}", a.message);
         a.on_key(k('Y'));
         a.on_key(save);
-        let q = a.confirm.as_ref().expect("asks first").0.clone();
+        let q = a.confirm.as_ref().expect("asks first").question.clone();
         assert!(q.starts_with("PROJ-2: saving also changes"), "{q}");
         assert!(q.contains("\n- {color:red}careful{color}\n+ careful"), "{q}");
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
@@ -7954,7 +8068,7 @@ mod tests {
         a.on_key(KeyEvent::from(KeyCode::Enter));
         a.on_key(KeyEvent::from(KeyCode::Enter)); // "blocks OPS-5"
         assert!(sent_ops().is_empty());
-        let q = &a.confirm.as_ref().expect("asks first").0;
+        let q = &a.confirm.as_ref().expect("asks first").question;
         assert!(q.contains("5 issues") && q.contains("OPS-5"), "{q}");
         a.on_key(KeyEvent::from(KeyCode::Char('y')));
         assert_eq!(sent_ops().len(), 4);

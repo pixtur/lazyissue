@@ -1727,7 +1727,7 @@ fn ago(t: std::time::Instant) -> String {
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Block::default().style(Style::default().bg(MANTLE)), area);
     // A question (rate limit of a write): the whole footer asks it.
-    if let Some((q, _, _)) = &app.confirm {
+    if let Some(q) = app.confirm.as_ref().map(|c| &c.question) {
         // the first line asks; more lines are details (`draw_confirm_details`)
         let q = q.lines().next().unwrap_or("");
         let line = Line::from(vec![
@@ -1870,7 +1870,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 /// A pending question with details (its lines after the first, e.g. the lines a
 /// description save would change: `- ` now, `+ ` after): a box above the footer.
 fn draw_confirm_details(f: &mut Frame, area: Rect, app: &App) {
-    let Some((q, _, _)) = &app.confirm else { return };
+    let Some(q) = app.confirm.as_ref().map(|c| &c.question) else { return };
     let lines: Vec<&str> = q.lines().skip(1).collect();
     if lines.is_empty() {
         return;
