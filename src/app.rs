@@ -1809,15 +1809,20 @@ impl App {
         }
         let mut out = Vec::with_capacity(vis.len() + self.seps.list.len());
         let mut seen = HashSet::new();
+        // separators by the item they stand above (in list order), not a scan per item
+        let mut above: HashMap<&str, Vec<u64>> = HashMap::new();
+        for s in &self.seps.list {
+            if let Some(b) = s.before.as_deref() {
+                above.entry(b).or_default().push(s.id);
+            }
+        }
         for &i in &vis {
             let id = &p.items[i].id;
             if !seen.insert(id.as_str()) {
                 continue; // never show an item (and its separators) twice
             }
-            for s in &self.seps.list {
-                if s.before.as_deref() == Some(id.as_str()) {
-                    out.push(RowRef::Sep(s.id));
-                }
+            if let Some(seps) = above.get(id.as_str()) {
+                out.extend(seps.iter().map(|&s| RowRef::Sep(s)));
             }
             out.push(RowRef::Item(i));
         }
@@ -2370,13 +2375,19 @@ impl App {
         }
         // Animate items that travelled more than one row.
         let rows = self.rows();
+        let p = self.project.as_ref().unwrap();
+        // row of each moved issue: one pass, not a search per issue
+        let now_at: HashMap<&str, usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(k, r)| match r {
+                RowRef::Item(i) if moved.contains(&p.items[*i].id) => Some((p.items[*i].id.as_str(), k)),
+                _ => None,
+            })
+            .collect();
         let far: Vec<(String, i32)> = old_screen
             .into_iter()
-            .filter(|(id, old)| {
-                rows.iter()
-                    .position(|&r| self.key(r) == RowKey::Item(id.clone()))
-                    .is_some_and(|k| (k as i32 - self.list_offset as i32 - old).abs() > 1)
-            })
+            .filter(|(id, old)| now_at.get(id.as_str()).is_some_and(|&k| (k as i32 - self.list_offset as i32 - old).abs() > 1))
             .collect();
         if !far.is_empty() {
             self.anim = Some(MoveAnim { start: Instant::now(), items: far });
@@ -3226,9 +3237,7 @@ impl App {
             }
             first - 1
         };
-        for (k, r) in block.into_iter().enumerate() {
-            rest.insert(at + k, r);
-        }
+        rest.splice(at..at, block);
         let moved: HashSet<String> = pos.iter().filter_map(|&k| match rows[k] {
             RowRef::Item(i) => Some(self.item(i).id.clone()),
             _ => None,
