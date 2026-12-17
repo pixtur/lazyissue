@@ -906,17 +906,35 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
         ctx.title_w = cols.get(t + 1).map_or(usize::MAX, |r| r.width as usize);
     }
     let ctx = ctx;
-    let rows: Vec<Row> = vis
+    let flying_ids: std::collections::HashSet<&str> = flying.iter().map(|(id, _)| id.as_str()).collect();
+    let landed = landed.map(|(k, ids)| (k, ids.iter().map(|(id, _)| id.as_str()).collect::<std::collections::HashSet<&str>>()));
+    // Only the rows on screen are built (the table would drop the others): the window
+    // follows the cursor like ratatui's own scrolling, or stays put after a wheel scroll.
+    let h = table_area.height as usize;
+    let offset = if free {
+        app.list_offset.min(vis.len().saturating_sub(h))
+    } else {
+        let o = app.list_offset.min(vis.len().saturating_sub(1));
+        if app.list_cursor < o {
+            app.list_cursor
+        } else if app.list_cursor >= o + h {
+            app.list_cursor + 1 - h
+        } else {
+            o
+        }
+    };
+    let window = offset..(offset + h).min(vis.len());
+    let rows: Vec<Row> = vis[window.clone()]
         .iter()
-        .enumerate()
-        .map(|(k, &r)| (k, !free && k == app.list_cursor, r))
+        .zip(window.clone())
+        .map(|(&r, k)| (k, !free && k == app.list_cursor, r))
         .map(|(k_row, is_cur, r)| match r {
-            RowRef::Item(i) if is_cur && !flying.iter().any(|(id, _)| *id == p.items[i].id) => {
+            RowRef::Item(i) if is_cur && !flying_ids.contains(p.items[i].id.as_str()) => {
                 item_row(app, &p.items[i], &ctx, cur_bg.bg).style(cur_bg)
             }
             RowRef::Extra(i) if is_cur => item_row(app, &p.items[i], &ctx, cur_bg.bg).style(cur_bg.add_modifier(Modifier::DIM)),
-            RowRef::Item(i) if !flying.iter().any(|(id, _)| *id == p.items[i].id) => match landed {
-                Some((k, ids)) if ids.iter().any(|(id, _)| *id == p.items[i].id) => {
+            RowRef::Item(i) if !flying_ids.contains(p.items[i].id.as_str()) => match &landed {
+                Some((k, ids)) if ids.contains(p.items[i].id.as_str()) => {
                     let bg = blend(LAVENDER, BASE, MOVE_GLOW * k);
                     item_row(app, &p.items[i], &ctx, Some(bg)).style(Style::default().bg(bg))
                 }
@@ -934,12 +952,9 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     if !free {
         app.list_free = None;
     }
-    let offset = if free { app.list_offset.min(vis.len().saturating_sub(table_area.height as usize)) } else { app.list_offset };
-    let mut st = TableState::default()
-        .with_offset(offset)
-        .with_selected(if free { None } else { Some(app.list_cursor) });
+    let mut st = TableState::default().with_selected(if free { None } else { Some(app.list_cursor - offset) });
     f.render_stateful_widget(table, table_area, &mut st);
-    app.list_offset = st.offset();
+    app.list_offset = offset;
     if free && app.list_cursor >= app.list_offset && app.list_cursor < app.list_offset + table_area.height as usize {
         let y = table_area.y + (app.list_cursor - app.list_offset) as u16;
         f.buffer_mut().set_style(Rect { y, height: 1, ..table_area }, Style::default().bg(free_bg));
@@ -959,8 +974,16 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     if let Some(t) = anim_t {
         let e = 1.0 - (1.0 - t).powi(3);
         let p = app.project.as_ref().unwrap();
+        let row_of: std::collections::HashMap<&str, usize> = vis
+            .iter()
+            .enumerate()
+            .filter_map(|(k, r)| match r {
+                RowRef::Item(i) if flying_ids.contains(p.items[*i].id.as_str()) => Some((p.items[*i].id.as_str(), k)),
+                _ => None,
+            })
+            .collect();
         for (id, old_y) in &flying {
-            let Some(new_idx) = vis.iter().position(|r| matches!(r, RowRef::Item(i) if p.items[*i].id == *id)) else {
+            let Some(&new_idx) = row_of.get(id.as_str()) else {
                 continue;
             };
             // Off-screen targets: glide to just past the visible edge over the full

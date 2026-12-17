@@ -5765,6 +5765,40 @@ mod tests {
         }
     }
 
+    /// Only the rows on screen are built: the window still follows the cursor down and
+    /// up (scrolling no more than needed), and a wheel scroll keeps its place.
+    #[test]
+    fn list_window_follows_the_cursor() {
+        let names: Vec<String> = (0..80).map(|i| format!("Issue{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        let (mut a, _rt) = app(&refs);
+        a.focus = Focus::List;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+        let screen = |term: &ratatui::Terminal<ratatui::backend::TestBackend>| {
+            let buf = term.backend().buffer().clone();
+            (0..24u16).map(|y| (0..120u16).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>()
+        };
+        for target in ["Issue70", "Issue05", "Issue79", "Issue00"] {
+            focus(&mut a, target);
+            term.draw(|f| crate::ui::draw(f, &mut a)).unwrap();
+            let lines = screen(&term);
+            let shown = |k: usize| lines.iter().any(|l| l.contains(&format!("Issue{k:02}")));
+            assert!(lines.iter().any(|l| l.contains(target)), "{target} not on screen");
+            assert!(a.list_offset <= a.list_cursor && a.list_cursor < a.list_offset + a.list_height, "{target}");
+            // exactly the window: its first and last rows, nothing just outside
+            let (first, last) = (a.list_offset, (a.list_offset + a.list_height).min(80) - 1);
+            assert!(shown(first) && shown(last), "{target}: {first}..={last}");
+            assert!(first == 0 || !shown(first - 1), "{target}");
+            assert!(last == 79 || !shown(last + 1), "{target}");
+        }
+        // a wheel scroll keeps its place
+        a.list_free = Some(a.list_cursor);
+        a.list_offset = 10;
+        term.draw(|f| crate::ui::draw(f, &mut a)).unwrap();
+        assert_eq!(a.list_offset, 10);
+        assert!(screen(&term).iter().any(|l| l.contains("Issue10")));
+    }
+
     /// Render mid-glide: a move into a group far below must stay visible on screen,
     /// sliding toward the bottom edge.
     #[test]
