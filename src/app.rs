@@ -6280,14 +6280,17 @@ mod tests {
         static OPS: std::cell::RefCell<Option<tokio::sync::mpsc::UnboundedReceiver<RemoteOp>>> = const { std::cell::RefCell::new(None) };
     }
 
-    /// Remote operations queued so far (drains the queue).
-    /// Loads a real Jira scope (read-only: GET requests only) and renders it.
-    /// LS_LIVE_JIRA=<folder with a .lazyissue.toml>; the token as for the app.
+    /// Loads a real Jira scope (read-only: GET requests only) and renders it. Touches the
+    /// network, so never part of `cargo test`: run it with
+    /// `LS_LIVE_JIRA=<folder with a .lazyissue.toml> cargo test -- --ignored live_jira`
+    /// (the token as for the app; the host must be in the allowed hosts).
     #[test]
+    #[ignore = "network: needs LS_LIVE_JIRA"]
     fn live_jira_load_and_render() {
         let Ok(dir) = std::env::var("LS_LIVE_JIRA") else { return };
         let l = crate::config::find(std::path::Path::new(&dir)).unwrap().expect("no config file");
         let crate::config::Target::Jira(cfg) = l.target else { panic!("not a Jira config") };
+        crate::jira::confirm_host(&cfg.url, &crate::jira::hosts_path().unwrap(), None).unwrap();
         let backend = crate::jira::Jira::new(cfg, crate::jira::get_token().unwrap());
         let t = std::time::Instant::now();
         let p = _rt_block(backend.load()).unwrap();
@@ -8366,6 +8369,7 @@ mod tests {
         assert!(a.message.as_ref().unwrap().0.contains("Jira feature"));
     }
 
+    /// Remote operations queued so far (drains the queue).
     fn sent_ops() -> Vec<String> {
         OPS.with(|o| {
             let mut v = vec![];
@@ -8604,15 +8608,16 @@ mod tests {
         assert!(sent_ops()[0].contains("issue_type_id: Some(\"IT_feat\")"));
     }
 
-    /// Loads the real project from GitHub (read-only) and renders it. GP_LIVE=1.
+    /// Loads a real project from GitHub (read-only) and renders it. Touches the network,
+    /// so never part of `cargo test`: `GP_LIVE=owner/number cargo test -- --ignored live_load`.
     #[test]
+    #[ignore = "network: needs GP_LIVE=owner/number"]
     fn live_load_and_render_types() {
-        if std::env::var("GP_LIVE").is_err() {
-            return;
-        }
+        let Ok(target) = std::env::var("GP_LIVE") else { return };
+        let (owner, number) = target.split_once('/').expect("GP_LIVE=owner/number");
         let (mut a, rt) = app(&["A"]);
         let client = crate::github::Client::new(crate::github::get_token().unwrap());
-        let backend = crate::github::GitHub::new(client, "tixl3d".into(), 3, Default::default());
+        let backend = crate::github::GitHub::new(client, owner.into(), number.parse().unwrap(), Default::default());
         let p = rt.block_on(backend.load()).unwrap();
         println!("types: {:?}", p.issue_types.iter().map(|t| (&t.name, &t.color)).collect::<Vec<_>>());
         println!("typed items: {}", p.items.iter().filter(|i| i.issue_type.is_some()).count());

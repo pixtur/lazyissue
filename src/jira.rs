@@ -1,14 +1,17 @@
 //! Jira Data Center / Server backend (REST API v2, personal access token).
 //!
-//! **Read-only, except the title and the rank of allowlisted issues** (`[jira.writes]` in
-//! the personal config file, off by default, dry run by default). The client's only
-//! write requests are `Client::put_summary` and `Client::put_rank`; every other write
-//! method returns an error. A write passes these guards, in this order (see "Remote
-//! writes" in CLAUDE.md): writes enabled, issue and field on the allowlists, session
-//! limit, loaded in this session, (title: description unchanged), still inside the
-//! scope, unchanged in Jira since loading (`updated` and title; for a description also
-//! the description itself), journal entry on disk (old and new value),
-//! dry run, then the request with only that change, and reading back to verify it.
+//! **Read-only, except the allowlisted writes** (`[jira.writes]` in the personal config
+//! file, off by default, dry run by default): title, description, rank, Fix Versions,
+//! labels, assignee, status (a transition), comments, issue links and creating issues.
+//! The client's write requests are `put_issue` (one field), `put_rank`, `post_comment`,
+//! `post_link`, `post_issue` and `post_transition`; only the guarded `write_*` methods
+//! call them. A write passes these guards, in this order (see "Remote writes" in
+//! CLAUDE.md): writes enabled, issue and field on the allowlists, session limit, loaded
+//! in this session, still inside the scope, unchanged in Jira since loading (`updated`
+//! and title; for a description also the description itself; comments skip this),
+//! journal entry on disk (old and new value), dry run, then the request with only that
+//! change, and reading back to verify it. The token goes only to hosts the user allowed
+//! (`confirm_host`).
 //!
 //! Everything specific to one Jira installation (column roles, version scheme)
 //! comes from the config file (rule 6 in CLAUDE.md). Defaults come from Jira's own

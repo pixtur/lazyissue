@@ -19,7 +19,8 @@ before changing behavior.
    `example-org`. Real API responses never go into the repo unless they have been anonymized.
 3. **Writes to a remote service are dangerous.** lazyissue edits shared trackers that
    other people work in. See [Remote writes](#remote-writes).
-4. **Tests never touch the network.** They use fake data built in the test.
+4. **Tests never touch the network.** They use fake data built in the test. The two live
+   checks against a real tracker are `#[ignore]`d and need an env var; they only read.
 5. User-visible changes get an entry under `## [Unreleased]` in `CHANGELOG.md` and,
    where relevant, an update to `README.md`. The version number lives only in `Cargo.toml`.
 6. **General code, specific config.** If code would compare against the name of a status,
@@ -60,10 +61,10 @@ Before calling a change finished, it must build without warnings and all tests m
 
 | File | Role |
 |---|---|
-| `src/main.rs` | Argument parsing, terminal setup, event loop, sync worker, external editor |
-| `src/app.rs` | `App` state, key handling, filters, ordering, groups, undo. `apply_change` applies a `Change` to the local model |
-| `src/ui.rs` | Rendering: sidebar, list, detail, popups, editor, animations, markdown |
-| `src/backend.rs` | `Backend` trait (`load`, `comments`, `create_issue`, `create_milestone`, `execute`, `name`, `cache_key`, `read_only`), `RemoteOp`, `Created`. The app only knows `Arc<dyn Backend>` |
+| `src/main.rs` | Argument parsing, terminal setup, event loop (redraws on input, messages and animation, else once a second), external editor, the Jira host check before the token is used |
+| `src/app.rs` | `App` state, key handling, filters, ordering, groups, undo (`UndoGroup`, refused when the touched fields changed since), write questions (`Confirm`), `sync_worker`. `apply_change` applies a `Change` to the local model. `begin_frame` / `end_frame` compute the rows once per drawn frame |
+| `src/ui.rs` | Rendering: sidebar, list (only the rows on screen), detail, popups, editor, animations, markdown |
+| `src/backend.rs` | `Backend` trait (`load`, `comments`, `create_issue`, `create_milestone`, `execute`, `name`, `cache_key`, `read_only`, `check_write`, `refuses_stale_writes`, `body_loss`, `writes_per_minute`, `write_mode`, `mention_people`, `poll`, `merged`, `versions_after`), `RemoteOp` (`translate` replaces placeholder ids in issue fields only), `Created`. The app only knows `Arc<dyn Backend>` |
 | `src/github.rs` | GitHub GraphQL/REST `Client` and the `GitHub` backend (owner + project number; users and organizations) |
 | `src/setup.rs` | First start without a config: terminal dialog to pick or create a GitHub project and save it in a config file |
 | `src/jira.rs` | Jira Data Center backend: `Client` (GETs plus the writes `put_issue` for one field, `put_rank`, `post_comment`, `post_link`, …), `build_project` (pure mapping, tested with made-up projects), `versions_after` (milestone + paired version), the guarded writes (`write_title`, `write_rank`, `write_list` for Fix Versions and labels, `write_comment`, `write_description`, `write_link`) and their journal. Every other write returns an error |
@@ -72,7 +73,7 @@ Before calling a change finished, it must build without warnings and all tests m
 | `src/people.rs` | Initials for the assignee column (`Last, First (…)`, clashes, aliases) |
 | `src/complete.rs` | Completion in the text boxes: `@` people, `#` issues (pure matching, `token_at`, `apply`) |
 | `src/model.rs` | Data types: `Project`, `Item`, `SelectField`, `Milestone`, separators, UI state |
-| `src/cache.rs` | Files in `~/.cache/lazyissue/` (project cache, separators, UI state) |
+| `src/cache.rs` | Files in `~/.cache/lazyissue/` (project cache, separators, UI state), written atomically (`write_atomic`); a damaged groups file is kept aside. Tests use a temp folder |
 | `src/config.rs` | `.lazyissue.toml` / `.lazyissue.local.toml`: upward lookup, merge, strict validation, `Target` |
 | `src/theme.rs` | Colors (Catppuccin Mocha) and icons |
 
@@ -80,10 +81,12 @@ Data flow for an edit:
 
 1. A key handler in `app.rs` builds `Change`s, applies them locally and pushes an undo entry.
 2. Matching `RemoteOp`s go into an unbounded channel.
-3. The sync worker in `main.rs` runs them through the backend, **strictly in order**. Placeholder ids of
-   issues created in this session are translated once the real ids exist.
-4. The result comes back as `Msg::OpDone`. Today a failure shows an error and triggers a
-   reload, but the remaining queue keeps running.
+3. `app::sync_worker` runs them through the backend, **strictly in order**, each op in its
+   own task (a panic is that op's error). Placeholder ids of issues created in this
+   session are translated once the real ids exist.
+4. The result comes back as `Msg::OpDone`. A failure shows an error, **stops the queue**
+   (later ops are answered `NOT_SENT`, they would build on the failed one) and triggers a
+   reload, which clears the stop.
 
 ## Plans
 
@@ -96,6 +99,7 @@ itself, project `pixtur/1`). Plans link to them instead of keeping their own lis
 
 - `agentic/plans/backend-agnostic-jira.md`: config file, `Backend` trait, Jira support.
 - `agentic/plans/github-setup.md`: starting without a config, picking or creating a GitHub project.
+- `agentic/plans/review-2026-12.md`: fixes from the security, architecture and performance review.
 
 ## Remote writes
 

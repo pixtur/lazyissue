@@ -159,7 +159,7 @@ fn main() -> Result<()> {
 fn show_config(loaded: Option<&config::Loaded>) {
     let Some(l) = loaded else {
         println!(
-            "No {} or {} found in this folder or above. Using the command line or the default (tixl3d 3).",
+            "No {} or {} found in this folder or above. Using the command line (OWNER NUMBER), else the setup dialog.",
             config::SHARED_FILE,
             config::LOCAL_FILE
         );
