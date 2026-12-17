@@ -8,6 +8,12 @@ All notable changes to lazyissue. The format follows
 
 ### Added
 
+- **Issue references are links:** `#123` (GitHub) and `PROJ-123` (Jira, only with the
+  project's own keys) in descriptions and comments are underlined like other links. A
+  reference to a loaded issue is followed by its title, shaded and shortened, and a
+  click selects it in the list; other references open in the browser. Links to issues
+  of the project show the same way (`PROJ-123 title` instead of `#123: title`). A line
+  starting with `#123` is no longer shown as a heading.
 - **Copy link (`Ctrl+L`):** like `y`, copies the URL of the focused or selected issues
   (GitHub issue, Jira `/browse/PROJ-123`), one per line. Both keys now also put an HTML
   form on the clipboard, so apps that paste rich text show `PROJ-123 Title` as a link.

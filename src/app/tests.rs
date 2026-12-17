@@ -1,4 +1,5 @@
 use super::*;
+use ratatui::style::Modifier;
 /// Copy link (y / Ctrl+L): GitHub and Jira URLs, one line per issue, an HTML
 /// form with id + title as the link text, issues without a URL left out.
 #[test]
@@ -545,7 +546,13 @@ fn detail_links_short_and_clickable() {
             .map(|y| (d.left()..d.right()).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n")
             .collect();
         assert!(text.contains("figma.com/…") && !text.contains("https://"), "{text}");
-        assert!(text.contains("#2: Second issue") && text.contains("the docs"), "{text}");
+        assert!(text.contains(&format!("{key} Second issue")) && text.contains("the docs"), "{text}");
+        // the key underlined in the link color, the title shaded
+        let row = (d.top()..d.bottom()).find(|&y| row_text(&buf, d, y).contains(key)).unwrap();
+        let x = d.left() + row_text(&buf, d, row).find(key).unwrap() as u16;
+        assert!(buf[(x, row)].modifier.contains(Modifier::UNDERLINED));
+        let t = x + key.len() as u16 + 1;
+        assert!(buf[(t, row)].modifier.contains(Modifier::ITALIC) && !buf[(t, row)].modifier.contains(Modifier::UNDERLINED));
         let links = a.hits.links.clone();
         let figma = "https://www.figma.com/design/abc/x?node-id=1-2&t=z".to_string();
         assert!(links.iter().any(|(_, l)| *l == LinkAction::Open(figma.clone())), "{links:?}");
@@ -561,6 +568,81 @@ fn detail_links_short_and_clickable() {
     assert_eq!(crate::ui::short_url("https://example.org"), "example.org");
     assert_eq!(crate::ui::short_url("http://www.example.org/"), "example.org");
     assert_eq!(crate::ui::short_url("https://example.org?q=1"), "example.org/…");
+}
+
+/// One row of the buffer inside `area`, as text (ASCII rows: byte offset = column).
+fn row_text(buf: &ratatui::buffer::Buffer, area: Rect, y: u16) -> String {
+    (area.left()..area.right()).map(|x| buf[(x, y)].symbol().to_string()).collect()
+}
+
+/// Issue references in a description: `#12` on GitHub, `PROJ-12` on Jira (only with
+/// a key of the project, so `UTF-8` stays text). A loaded issue shows its title shaded
+/// and is revealed on click; another one opens its URL. Two made-up projects each.
+#[test]
+fn issue_references_are_links_with_the_title() {
+    // (jira, target's name, its URL, the focused issue's URL, body, URL of an unloaded ref)
+    let cases = [
+        (false, "#12", "https://github.com/example-org/tool/issues/12", "https://github.com/example-org/tool/issues/1",
+         "Blocked by #12, see #99. Not #12a. UTF-8.", "https://github.com/example-org/tool/issues/99"),
+        (false, "#7", "https://github.com/acme/app/pull/7", "https://github.com/acme/app/issues/3",
+         "After #7 (and #40)", "https://github.com/acme/app/issues/40"),
+        (true, "PROJ-12", "https://jira.example.com/browse/PROJ-12", "https://jira.example.com/browse/PROJ-1",
+         "Blocked by PROJ-12, see PROJ-99. Not UTF-8 or #12.", "https://jira.example.com/browse/PROJ-99"),
+        (true, "OPS-7", "https://tracker.example.org/browse/OPS-7", "https://tracker.example.org/browse/OPS-3",
+         "After OPS-7 (and OPS-40)", "https://tracker.example.org/browse/OPS-40"),
+    ];
+    for (jira, name, target_url, host_url, body, other_url) in cases {
+        let (mut a, _rt) = app(&["Host"]);
+        {
+            let p = a.project.as_mut().unwrap();
+            p.jira = jira;
+            let repo = (!jira).then(|| target_url.split('/').skip(3).take(2).collect::<Vec<_>>().join("/"));
+            let mut t = item("Target");
+            t.title = "Fix the login crash".into();
+            t.url = Some(target_url.into());
+            t.repo = repo.clone();
+            let h = &mut p.items[0];
+            h.url = Some(host_url.into());
+            h.repo = repo;
+            h.body = body.into();
+            if jira {
+                t.key = Some(name.into());
+                h.key = Some(format!("{}-1", name.split('-').next().unwrap()));
+                t.number = None;
+                h.number = None;
+            } else {
+                t.number = name[1..].parse().ok();
+                t.key = None;
+                h.key = None;
+                h.number = Some(1);
+            }
+            p.items.push(t);
+        }
+        a.focus = Focus::List;
+        focus(&mut a, "Host");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(220, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut a)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let d = a.hits.detail;
+        let text: String = (d.top()..d.bottom()).map(|y| row_text(&buf, d, y) + "\n").collect();
+        assert!(text.contains(&format!("{name} Fix the login crash")), "{name}: {text}");
+        let links = a.hits.links.clone();
+        assert!(links.iter().any(|(_, l)| *l == LinkAction::Reveal("Target".into())), "{name}: {links:?}");
+        assert!(links.iter().any(|(_, l)| *l == LinkAction::Open(other_url.into())), "{name}: {links:?}");
+        // nothing else became a link: not `#12a`, `UTF-8`, nor `#12` on Jira
+        assert_eq!(links.iter().filter(|(_, l)| matches!(l, LinkAction::Open(_) | LinkAction::Reveal(_))).count(), 2, "{name}: {links:?}");
+    }
+}
+
+/// A line starting with `#` is a heading only with a space after the #s.
+#[test]
+fn hash_number_at_line_start_is_no_heading() {
+    let text = |l: &ratatui::text::Line| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+    crate::ui::set_issue_index(Default::default()); // no references known on this thread
+    let lines = crate::ui::markdown("# Title\n#12 is fixed\n##");
+    assert_eq!(text(&lines[0]), "Title");
+    assert_eq!(text(&lines[1]), "#12 is fixed");
+    assert!(lines[1].spans.iter().all(|s| !s.style.add_modifier.contains(Modifier::BOLD)));
 }
 
 /// Up/down in text boxes keep the screen column, also across a shorter line, and

@@ -1120,12 +1120,98 @@ pub enum LinkTarget {
     Issue(String, String),
 }
 
+/// A loaded issue that links in the detail panel point to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KnownIssue {
+    pub id: String,
+    /// how it is named: `#123` (GitHub) or its key `PROJ-123` (Jira)
+    pub name: String,
+    pub url: String,
+    pub title: String,
+}
+
+/// The project's issues, for links and references to them in descriptions and comments.
+#[derive(Default)]
+pub struct IssueIndex {
+    /// by URL (`url_key`)
+    by_url: std::collections::HashMap<String, KnownIssue>,
+    /// by reference: `#123` (the focused issue's repository) or `PROJ-123`
+    by_ref: std::collections::HashMap<String, KnownIssue>,
+    /// Jira: references are keys (`PROJ-123`), only with these project keys
+    /// (so `UTF-8` stays text); GitHub: references are `#123`
+    jira: bool,
+    key_prefixes: std::collections::HashSet<String>,
+    /// URL of an issue not loaded = `ref_base` + its number or key (from the focused
+    /// issue's URL: `…/owner/repo/issues/`, `…/browse/`)
+    ref_base: Option<String>,
+}
+
+impl IssueIndex {
+    pub fn new(p: &Project, focused: Option<&Item>) -> Self {
+        let mut ix = IssueIndex { jira: p.jira, ..Default::default() };
+        let here = focused.and_then(|f| f.repo.as_deref());
+        for it in &p.items {
+            let (Some(url), Some(name)) = (it.url.as_deref(), it.key.clone().or_else(|| it.number.map(|n| format!("#{n}")))) else {
+                continue;
+            };
+            let known = KnownIssue { id: it.id.clone(), name: name.clone(), url: url.to_string(), title: clean(&it.title) };
+            ix.by_url.insert(url_key(url).to_string(), known.clone());
+            if let Some(k) = &it.key {
+                if let Some((prefix, _)) = k.rsplit_once('-') {
+                    ix.key_prefixes.insert(prefix.to_string());
+                }
+                ix.by_ref.insert(name, known);
+            } else if it.repo.as_deref() == here {
+                ix.by_ref.insert(name, known);
+            }
+        }
+        ix.ref_base = focused.and_then(|f| f.url.as_deref()).and_then(|u| {
+            let u = url_key(u);
+            if p.jira {
+                u.rsplit_once('/').map(|(b, _)| format!("{b}/"))
+            } else {
+                ["/issues/", "/pull/"].iter().find_map(|m| u.rfind(m).map(|at| format!("{}/issues/", &u[..at])))
+            }
+        });
+        ix
+    }
+
+    /// The length of an issue reference at the start of `s` (`#123` on GitHub,
+    /// `PROJ-123` on Jira with a project key of this project), if there is one.
+    pub fn ref_len(&self, s: &str) -> Option<usize> {
+        let digits = |t: &str| t.bytes().take_while(u8::is_ascii_digit).count();
+        let n = if self.jira {
+            let prefix = s.bytes().take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_').count();
+            if prefix == 0 || !s.as_bytes()[0].is_ascii_uppercase() || !self.key_prefixes.contains(&s[..prefix]) {
+                return None;
+            }
+            let rest = s[prefix..].strip_prefix('-')?;
+            let d = digits(rest);
+            (d > 0).then_some(prefix + 1 + d)?
+        } else {
+            let d = digits(s.strip_prefix('#')?);
+            (d > 0).then_some(1 + d)?
+        };
+        // not glued to more of a word (`#12a`, `PROJ-1x`)
+        let next = s[n..].chars().next();
+        next.is_none_or(|c| !c.is_alphanumeric() && c != '_').then_some(n)
+    }
+
+    /// What a reference points to: a loaded issue, else the URL of one not loaded.
+    pub fn resolve(&self, r: &str) -> Option<Result<KnownIssue, String>> {
+        if let Some(k) = self.by_ref.get(r) {
+            return Some(Ok(k.clone()));
+        }
+        let tail = if self.jira { r } else { r.strip_prefix('#')? };
+        self.ref_base.as_ref().map(|b| Err(format!("{b}{tail}")))
+    }
+}
+
 thread_local! {
     /// Links of the frame being drawn (ids are their positions), and the project's
-    /// issues by URL (url → item id, "#123", title), set before the detail panel draws.
+    /// issues for links and references, set before the detail panel draws.
     static LINKS: std::cell::RefCell<Vec<LinkTarget>> = const { std::cell::RefCell::new(Vec::new()) };
-    static ISSUE_URLS: std::cell::RefCell<std::collections::HashMap<String, (String, String, String)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static ISSUES: std::cell::RefCell<IssueIndex> = std::cell::RefCell::new(IssueIndex::default());
 }
 
 /// A URL without query, fragment and trailing slash: how issue links are matched.
@@ -1133,27 +1219,14 @@ fn url_key(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url).trim_end_matches('/')
 }
 
-/// The project's issues by URL, for links to them in descriptions and comments.
+/// The project's issues, for links and references in descriptions and comments.
+pub fn set_issue_index(ix: IssueIndex) {
+    ISSUES.with(|m| *m.borrow_mut() = ix);
+}
+
 fn set_issue_urls(app: &App) {
-    let map = app
-        .project
-        .as_ref()
-        .map(|p| {
-            p.items
-                .iter()
-                .filter_map(|it| {
-                    let url = it.url.as_deref()?;
-                    let num = match (&it.key, it.number) {
-                        (Some(k), _) => format!("#{}", k.rsplit('-').next().unwrap_or(k)),
-                        (None, Some(n)) => format!("#{n}"),
-                        (None, None) => return None,
-                    };
-                    Some((url_key(url).to_string(), (it.id.clone(), num, clean(&it.title))))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    ISSUE_URLS.with(|m| *m.borrow_mut() = map);
+    let ix = app.project.as_ref().map(|p| IssueIndex::new(p, app.focused())).unwrap_or_default();
+    set_issue_index(ix);
 }
 
 /// Where the links ended up on screen (after wrapping): each copy icon carries its
@@ -1161,9 +1234,11 @@ fn set_issue_urls(app: &App) {
 fn link_hits(buf: &ratatui::buffer::Buffer, area: Rect) -> Vec<(Rect, crate::app::LinkAction)> {
     use crate::app::LinkAction as A;
     let links = LINKS.with(|l| l.borrow().clone());
+    let title = link_title_style();
     let is_text = |x: u16, y: u16| {
         let c = &buf[(x, y)];
-        c.fg == LINK_COLOR && c.modifier.contains(Modifier::UNDERLINED)
+        (c.fg == LINK_COLOR && c.modifier.contains(Modifier::UNDERLINED))
+            || (Some(c.fg) == title.fg && c.modifier.contains(Modifier::ITALIC))
     };
     let tag = |x: u16, y: u16| -> Option<usize> {
         let c = &buf[(x, y)];
@@ -1232,16 +1307,29 @@ pub fn short_url(url: &str) -> String {
     }
 }
 
+/// The shaded title after a link to a loaded issue (part of the link for clicks).
+fn link_title_style() -> Style {
+    fg(OVERLAY0).italic()
+}
+
+/// How long the shaded title of a linked issue may be.
+const LINK_TITLE_MAX: usize = 30;
+
 /// A link: its text (underlined), then a copy icon that carries the link's id.
+/// A link without text to a loaded issue shows its number or key and its title, shaded.
 fn link_spans(text: Option<&str>, url: &str, base: Style) -> Vec<Span<'static>> {
-    let issue = ISSUE_URLS.with(|m| m.borrow().get(url_key(url)).cloned());
-    let (shown, target) = match issue {
-        Some((id, num, title)) => (
-            text.map(str::to_string).unwrap_or_else(|| format!("{num}: {}", trunc(&title, 32))),
-            LinkTarget::Issue(id, url.to_string()),
-        ),
-        None => (text.map(str::to_string).unwrap_or_else(|| short_url(url)), LinkTarget::Url(url.to_string())),
-    };
+    let issue = ISSUES.with(|m| m.borrow().by_url.get(url_key(url)).cloned());
+    match issue {
+        Some(k) => {
+            let title = text.is_none().then_some(k.title.as_str());
+            issue_link(text.unwrap_or(&k.name), LinkTarget::Issue(k.id.clone(), url.to_string()), title, base)
+        }
+        None => issue_link(&text.map(str::to_string).unwrap_or_else(|| short_url(url)), LinkTarget::Url(url.to_string()), None, base),
+    }
+}
+
+/// The spans of a link: text, the shaded title of a loaded issue, the copy icon with the id.
+fn issue_link(shown: &str, target: LinkTarget, title: Option<&str>, base: Style) -> Vec<Span<'static>> {
     let id = LINKS.with(|l| {
         let mut l = l.borrow_mut();
         l.push(target);
@@ -1249,11 +1337,29 @@ fn link_spans(text: Option<&str>, url: &str, base: Style) -> Vec<Span<'static>> 
     });
     // the id rides in the icon's underline color (invisible: the icon isn't underlined)
     let tag = Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8);
-    vec![
-        Span::styled(shown, base.fg(LINK_COLOR).underlined()),
-        Span::raw(" "),
-        Span::styled(icons().copy.to_string(), Style { underline_color: Some(tag), ..fg(OVERLAY0) }),
-    ]
+    let mut out = vec![Span::styled(shown.to_string(), base.fg(LINK_COLOR).underlined())];
+    if let Some(t) = title.filter(|t| !t.is_empty()) {
+        out.push(Span::styled(format!(" {}", trunc(t, LINK_TITLE_MAX)), link_title_style()));
+    }
+    out.push(Span::raw(" "));
+    out.push(Span::styled(icons().copy.to_string(), Style { underline_color: Some(tag), ..fg(OVERLAY0) }));
+    out
+}
+
+/// An issue reference in text (`#123`, `PROJ-123`) at the start of `s`, as a link:
+/// to the loaded issue (with its title, shaded), else to its URL. Returns the spans
+/// and the reference's length.
+fn ref_spans(s: &str, base: Style) -> Option<(Vec<Span<'static>>, usize)> {
+    let (n, target) = ISSUES.with(|m| {
+        let ix = m.borrow();
+        let n = ix.ref_len(s)?;
+        Some((n, ix.resolve(&s[..n])?))
+    })?;
+    let spans = match target {
+        Ok(k) => issue_link(&s[..n], LinkTarget::Issue(k.id, k.url), Some(&k.title), base),
+        Err(url) => issue_link(&s[..n], LinkTarget::Url(url), None, base),
+    };
+    Some((spans, n))
 }
 
 /// The end of a bare URL starting at the beginning of `s`.
@@ -1328,6 +1434,14 @@ fn inline(s: &str, base: Style) -> Vec<Span<'static>> {
             rest = &rest[n..];
             continue;
         }
+        // issue references (#123, PROJ-123) at a word start
+        let word_start = buf.chars().last().is_none_or(|c| c.is_whitespace() || "([{,;:".contains(c));
+        if let Some((spans, n)) = word_start.then(|| ref_spans(rest, base)).flatten() {
+            flush!();
+            out.extend(spans);
+            rest = &rest[n..];
+            continue;
+        }
         if rest.starts_with("<img") {
             if let Some(end) = rest.find('>') {
                 flush!();
@@ -1371,7 +1485,9 @@ pub fn markdown(body: &str) -> Vec<Line<'static>> {
         }
         let indent = " ".repeat(l.len() - t.len());
         let base = fg(TEXT);
-        if t.starts_with('#') {
+        // a heading needs a space after its #s (`#123 fixed` is a reference)
+        let hashes = t.len() - t.trim_start_matches('#').len();
+        if (1..=6).contains(&hashes) && (t.len() == hashes || t[hashes..].starts_with(' ')) {
             let h = t.trim_start_matches('#').trim();
             out.push(Line::from(inline(h, fg(BLUE).bold())));
         } else if let Some(r) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
