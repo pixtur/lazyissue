@@ -713,7 +713,10 @@ impl App {
     ) -> Self {
         let cache_key = backend.cache_key();
         let project = crate::cache::load(&cache_key);
-        let seps = crate::cache::load_separators(&cache_key);
+        let (seps, seps_error) = match crate::cache::load_separators(&cache_key) {
+            Ok(s) => (s, None),
+            Err(e) => (SeparatorFile::default(), Some(e)),
+        };
         let mut app = Self {
             name: backend.name(),
             project,
@@ -804,6 +807,9 @@ impl App {
             if let Some(st) = app.restore.take() {
                 app.apply_state(st);
             }
+        }
+        if let Some(e) = seps_error {
+            app.error(e);
         }
         app
     }
@@ -2114,7 +2120,13 @@ impl App {
         // keep its separators that we don't know about.
         let disk_mtime = crate::cache::separators_mtime(&self.cache_key);
         if disk_mtime.is_some() && disk_mtime != self.seps_mtime {
-            let disk = crate::cache::load_separators(&self.cache_key);
+            let disk = match crate::cache::load_separators(&self.cache_key) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.error(e);
+                    SeparatorFile::default()
+                }
+            };
             for s in disk.list {
                 if s.id > self.seps.next_id || !self.known_sep_ids.contains(&s.id) {
                     if !self.seps.list.iter().any(|x| x.id == s.id) {
@@ -2124,7 +2136,9 @@ impl App {
             }
             self.seps.next_id = self.seps.next_id.max(disk.next_id);
         }
-        crate::cache::save_separators(&self.cache_key, &self.seps);
+        if let Err(e) = crate::cache::save_separators(&self.cache_key, &self.seps) {
+            self.error(e);
+        }
         self.seps_mtime = crate::cache::separators_mtime(&self.cache_key);
         self.known_sep_ids = self.seps.list.iter().map(|s| s.id).collect();
     }
@@ -2137,7 +2151,11 @@ impl App {
         self.seps_checked = Instant::now();
         let m = crate::cache::separators_mtime(&self.cache_key);
         if m.is_some() && m != self.seps_mtime {
-            self.seps = crate::cache::load_separators(&self.cache_key);
+            match crate::cache::load_separators(&self.cache_key) {
+                Ok(s) => self.seps = s,
+                // keep the groups shown; the next save writes them again
+                Err(e) => self.error(e),
+            }
             self.seps_mtime = m;
             self.known_sep_ids = self.seps.list.iter().map(|s| s.id).collect();
             self.clamp_cursor();
@@ -5503,8 +5521,6 @@ mod tests {
 
     /// App with fake data; remote ops go into a channel nobody executes.
     fn app(ids: &[&str]) -> (App, tokio::runtime::Runtime) {
-        let dir = std::env::temp_dir().join(format!("gp-test-{}", std::process::id()));
-        unsafe { std::env::set_var("XDG_CACHE_HOME", &dir) };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let (msg_tx, _m) = tokio::sync::mpsc::unbounded_channel();
         let (op_tx, op_rx) = tokio::sync::mpsc::unbounded_channel();

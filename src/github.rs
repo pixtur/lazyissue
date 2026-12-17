@@ -585,8 +585,9 @@ impl Backend for GitHub {
         format!("{}/projects/{}", self.org, self.number)
     }
     fn cache_key(&self) -> String {
-        // Same file names as before the Backend trait existed.
-        format!("{}-{}", self.org, self.number)
+        // Same file names as before the Backend trait existed. The owner comes from the
+        // command line or a config file: never a path outside the cache folder.
+        format!("{}-{}", crate::cache::safe_name(&self.org), self.number)
     }
     fn load(&self) -> BoxFut<'_, Project> {
         Box::pin(self.client.load_project(&self.org, self.number))

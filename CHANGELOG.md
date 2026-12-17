@@ -56,6 +56,11 @@ All notable changes to lazyissue. The format follows
   `file:` link, a network path (`\\host\share\…`) or a custom handler could open or run a
   file chosen by whoever wrote the issue. Other links show an error instead. The opener
   also no longer reads from the terminal.
+- **Editor temp files** (`E`) get a unique name, are created only if no file of that
+  name exists (never through a planted link) and, on Linux and macOS, are readable only
+  by you. They are removed even when reading them back fails.
+- **Cache file names** made from the GitHub owner keep only letters, digits, `-` and
+  `_`, so an owner like `../x` can't write outside the cache folder.
 
 ### Fixed
 
@@ -64,6 +69,12 @@ All notable changes to lazyissue. The format follows
   reloading, without a message. It is now an error of that change, the queue stops as for
   any error and resumes after the reload. If changes can't be queued at all, lazyissue
   says so instead of waiting.
+- **Groups can't be lost to a half-written file.** Groups (separators) live only on your
+  machine. Their file, the project cache and the UI state are now written to a temp file
+  and renamed, so a crash or a second instance never leaves a truncated file. A groups
+  file that can't be read is kept as `…-separators.json.broken-<time>` with an error,
+  instead of being treated as empty and overwritten by the next save.
+- **Tests no longer write into your cache folder** on Windows and macOS.
 - **Jira bold inside words:** Jira's brace markers (`{*}`, `{_}`, `{-}`, …), as in
   `*Expected{*}:*`, now render as plain bold / italic / strikethrough instead of showing
   `{**}`. Comments put bold and strikethrough inside a word in the brace form Jira needs.

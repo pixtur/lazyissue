@@ -13,7 +13,7 @@ mod theme;
 mod wiki;
 mod ui;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use app::{App, Msg};
 use backend::{Backend, RemoteOp};
 use github::{Client, GitHub};
@@ -254,20 +254,40 @@ fn edit_external(terminal: &mut DefaultTerminal, app: &mut App, id: &str) -> Res
 
 /// Run $VISUAL / $EDITOR on a temp file with `initial`; returns the edited text.
 fn run_editor(terminal: &mut DefaultTerminal, name: &str, initial: &str) -> Result<Result<String, String>> {
-    let path = std::env::temp_dir().join(name);
-    std::fs::write(&path, initial)?;
+    let path = new_temp_file(name, initial)?;
+    let res = edit_file(terminal, &path);
+    let _ = std::fs::remove_file(&path);
+    res
+}
+
+/// A new file in the temp folder with a name no one else can have taken: created
+/// exclusively (never through an existing file or link), readable only by the user.
+/// The name ends in `name`, so editors still pick the right mode (`….md`).
+fn new_temp_file(name: &str, content: &str) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!("{}-{nanos:x}-{name}", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&path).with_context(|| format!("can't create {}", path.display()))?;
+    f.write_all(content.as_bytes())?;
+    Ok(path)
+}
+
+fn edit_file(terminal: &mut DefaultTerminal, path: &std::path::Path) -> Result<Result<String, String>> {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| if cfg!(windows) { "notepad".into() } else { "vi".into() });
     restore_terminal();
-    let status = editor_command(&editor, &path).status();
+    let status = editor_command(&editor, path).status();
     *terminal = init_terminal();
     terminal.clear()?;
     let res = match status {
-        Ok(s) if s.success() => Ok(std::fs::read_to_string(&path)?),
+        Ok(s) if s.success() => Ok(std::fs::read_to_string(path)?),
         _ => Err(format!("Editor '{editor}' failed")),
     };
-    let _ = std::fs::remove_file(&path);
     Ok(res)
 }
 
