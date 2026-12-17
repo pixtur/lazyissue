@@ -151,6 +151,22 @@ pub fn save_state(key: &str, s: &UiState) {
     }
 }
 
+fn spell_path(key: &str) -> Option<PathBuf> {
+    Some(dir()?.join(format!("{key}-spell.json")))
+}
+
+/// The spelling language picked per issue (issue id → language tag or `off`). Local
+/// only, never sent to the tracker. A missing or damaged file: nothing picked.
+pub fn load_spell(key: &str) -> std::collections::BTreeMap<String, String> {
+    spell_path(key).and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+pub fn save_spell(key: &str, m: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    let path = spell_path(key).ok_or("no cache folder")?;
+    let data = serde_json::to_vec_pretty(m).map_err(|e| e.to_string())?;
+    write_atomic(&path, &data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Where a crash (panic) is logged, with a backtrace.
 pub fn crash_log_path() -> std::path::PathBuf {
     dirs::data_dir().unwrap_or_else(std::env::temp_dir).join(APP_DIR).join("crash.log")

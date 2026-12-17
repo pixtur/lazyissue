@@ -575,13 +575,14 @@ code blocks peach, quotes dimmed, `<!-- comments -->` grey.
 | `Ctrl+W` | Delete the word before the cursor |
 | `Ctrl+Z` | Undo: a typed word, a run of deletes, a paste or the text from your editor at a time |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | Redo |
+| `Ctrl+T`, `F7` | Spelling language: detected → each language → off ([spell checking](#spell-checking)) |
 | `Tab` | Insert two spaces |
 | `Ctrl+X` `Ctrl+E` | Continue in `$VISUAL` / `$EDITOR` (as in bash); the text comes back into the editor, and `Ctrl+Z` brings back what was there before |
 
 ### Comments (`c`)
 
 Same keys as the description editor: `Enter` = new line, **`Ctrl+Enter`** (or `Alt+Enter`,
-`Ctrl+S`) = send, `Esc` = cancel, `Ctrl+Z` / `Ctrl+Y` = undo / redo, `Ctrl+X Ctrl+E` = continue in your
+`Ctrl+S`) = send, `Esc` = cancel, `Ctrl+Z` / `Ctrl+Y` = undo / redo, `Ctrl+T` = spelling language, `Ctrl+X Ctrl+E` = continue in your
 editor. ↑/↓ follow wrapped lines.
 
 ### Completion: `@` people, `#` issues
@@ -604,6 +605,48 @@ list and leaves the text as typed.
 ### Single-line inputs
 
 Rename (`r`), separator names and milestone names: `Enter` saves, `Esc` cancels.
+
+### Spell checking
+
+Misspelled words in the comment box, the description editor, a new issue and a rename
+get a red curly underline. The check is offline: on Windows it uses the spell checker
+built into Windows (the languages installed under *Settings → Time & language →
+Language*), elsewhere Hunspell dictionaries already on the machine (`.aff` + `.dic`, for
+example from the `hunspell-de-de` or `hunspell-en-us` package) in `/usr/share/hunspell`,
+`/usr/share/myspell`, `~/.local/share/hunspell`, `~/Library/Spelling` and similar
+folders. lazyissue ships no dictionary.
+
+Not checked: code (`` `inline` `` and fenced blocks), URLs, `@mentions`, `#123`,
+`PROJ-123`, words with digits, `_` or capitals inside (`GitHub`, `API`), file names and
+paths. The word you are typing is checked once you move on.
+
+**One language at a time.** lazyissue's languages are your system's preferred languages
+(Windows: *Settings → Time & language → Language*; Linux and macOS: `LANGUAGE`, then
+`LC_ALL` / `LC_MESSAGES` / `LANG`), at most four, each only if a dictionary checks it
+(another variant counts: `en-DE` is checked as `en-GB` or `en-US`). A text box is
+checked in one of them, shown in its bottom border:
+
+- `de (detected) · ctrl-t`: lazyissue found the language. A comment box starts with the
+  language of the issue's title, description and loaded comments; once you have typed
+  enough (about 8 words), the language of your text. A language is only detected with
+  a clear lead: at most half the errors of the next best one.
+- `en (auto) · ctrl-t`: not enough text to tell, so the first language of the list.
+- `en · ctrl-t`: picked by you. **`Ctrl+T`** (or **`F7`**) cycles: detected → each
+  language → spelling off → detected. The choice is kept for that issue (in the cache
+  folder, never sent to the tracker); back at "detected" it is forgotten.
+
+Set the list yourself in your personal `.lazyissue.local.toml`:
+
+```toml
+[spell]
+languages = ["en-US", "de-DE"]    # in this order; the first is the fallback
+# enabled = false                 # off
+# dictionaries = ["~/dicts"]      # more folders with Hunspell files (xx_YY.aff + xx_YY.dic)
+# underline = "straight"          # for terminals that don't draw curly underlines
+```
+
+A language without a dictionary is reported at the start; with none at all, spell
+checking is off (and that is reported too).
 
 ## Files & configuration
 
@@ -678,6 +721,9 @@ Environment variables:
   followed by the digit.
 - **Clipboard:** uses the system clipboard (Wayland/X11), falling back to OSC 52, which
   also works over SSH in most terminals.
+- **Curly underlines** (spelling): Windows Terminal, kitty, WezTerm, foot, iTerm2,
+  Alacritty and VTE terminals (GNOME Terminal, …) draw them. A terminal that shows odd
+  styles under misspelled words instead: set `underline = "straight"` under `[spell]`.
 
 ## Troubleshooting
 

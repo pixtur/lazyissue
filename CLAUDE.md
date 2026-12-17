@@ -67,6 +67,7 @@ Before calling a change finished, it must build without warnings and all tests m
 | `src/app/create.rs`, `rows.rs` | New issues, paste, rename; rows under the cursor, the separators file, sequences, targets |
 | `src/app/changes.rs` | Change groups, undo (`UndoGroup`, refused when the touched fields changed since), write questions (`Confirm`), done / not planned; `apply_change` applies a `Change` to the local model |
 | `src/app/ordering.rs`, `popups.rs`, `input.rs`, `keys.rs` | Mouse and moves, groups; popups, links, copy; text boxes and completion; keys per panel and the write guards |
+| `src/app/spelling.rs` | The open text box's spell-check language: detected (fewest errors, with a threshold), picked with Ctrl+T / F7 and saved per issue, or off; the label in its border |
 | `src/app/text.rs`, `sync.rs`, `tests.rs` | `TextInput`; `sync_worker`; the app tests (fake projects, no network) |
 | `src/ui.rs` | Rendering: sidebar, list (only the rows on screen), detail, popups, editor, animations, markdown |
 | `src/backend.rs` | `Backend` trait (`load`, `comments`, `create_issue`, `create_milestone`, `execute`, `name`, `cache_key`, `read_only`, `check_write`, `refuses_stale_writes`, `body_loss`, `writes_per_minute`, `write_mode`, `mention_people`, `poll`, `merged`, `versions_after`), `RemoteOp` (`translate` replaces placeholder ids in issue fields only), `Created`. The app only knows `Arc<dyn Backend>` |
@@ -77,6 +78,7 @@ Before calling a change finished, it must build without warnings and all tests m
 | `src/attach.rs` | Attachments and images of an issue (`O`): Jira's attachment field, image and file links in a markdown body (pure, tested) |
 | `src/people.rs` | Initials for the assignee column (`Last, First (…)`, clashes, aliases) |
 | `src/complete.rs` | Completion in the text boxes: `@` people, `#` issues (pure matching, `token_at`, `apply`) |
+| `src/spell.rs` | Spell checking: which words are prose (`words`, pure), `Checker` (Windows `ISpellChecker` in its own thread, Hunspell via `spellbook`), `Speller` (cache, only visible words), `start` from `[spell]`, `UndercurlWriter` (the terminal writer that makes the `MARK` underline curly) |
 | `src/model.rs` | Data types: `Project`, `Item`, `SelectField`, `Milestone`, separators, UI state |
 | `src/cache.rs` | Files in `~/.cache/lazyissue/` (project cache, separators, UI state), written atomically (`write_atomic`); a damaged groups file is kept aside. Tests use a temp folder |
 | `src/config.rs` | `.lazyissue.toml` / `.lazyissue.local.toml`: upward lookup, merge, strict validation, `Target` |
@@ -103,6 +105,7 @@ Ideas and the backlog live in the GitHub issues of this repository (sorted with 
 itself, project `pixtur/1`). Plans link to them instead of keeping their own lists.
 
 - `agentic/plans/backend-agnostic-jira.md`: config file, `Backend` trait, Jira support.
+- `agentic/plans/spell-check.md`: offline spell checking in the text boxes.
 - `agentic/plans/github-setup.md`: starting without a config, picking or creating a GitHub project.
 - `agentic/plans/review-2026-12.md`: fixes from the security, architecture and performance review.
 

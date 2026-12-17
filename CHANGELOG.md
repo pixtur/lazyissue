@@ -8,6 +8,17 @@ All notable changes to lazyissue. The format follows
 
 ### Added
 
+- **Spell checking:** misspelled words in comments, descriptions, new issues and renames
+  get a red curly underline. Offline: the spell checker built into Windows, elsewhere
+  the Hunspell dictionaries already installed. Code, URLs, mentions, issue references
+  and names with capitals inside are skipped. A box is checked in one language: lazyissue
+  detects it (from the issue's text when a comment box opens, from your text once there
+  are enough words) among your system's preferred languages that have a dictionary, and
+  shows it in the box's border (`de (detected) · ctrl-t`). `Ctrl+T` or `F7` cycles
+  detected → each language → off; the choice is kept per issue, locally. Languages,
+  extra dictionary folders, a straight underline or off under `[spell]` in
+  `.lazyissue.local.toml`; a configured language without a dictionary is reported at the
+  start.
 - **Undo and redo in text boxes:** `Ctrl+Z` undoes a typed word, a run of Backspace /
   Delete, a paste, a completion or the text back from your editor at a time;
   `Ctrl+Y` (or `Ctrl+Shift+Z`) redoes.

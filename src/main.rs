@@ -9,6 +9,7 @@ mod jira;
 mod model;
 mod people;
 mod setup;
+mod spell;
 mod theme;
 mod wiki;
 mod ui;
@@ -17,7 +18,8 @@ use anyhow::{Context, Result};
 use app::{App, Msg};
 use backend::{Backend, RemoteOp};
 use github::{Client, GitHub};
-use ratatui::DefaultTerminal;
+/// The terminal: crossterm, through the writer that draws spelling marks curly.
+type DefaultTerminal = ratatui::Terminal<ratatui::backend::CrosstermBackend<spell::UndercurlWriter<std::io::Stdout>>>;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind};
 use ratatui::crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use ratatui::crossterm::execute;
@@ -111,13 +113,18 @@ fn main() -> Result<()> {
     }
 
     let cache_key = backend.cache_key();
+    let (speller, spell_warnings) = spell::start(&display.spell);
     let mut app = App::new(backend, display, rt.handle().clone(), msg_tx, op_tx);
+    app.spell = speller;
     app.sync_stopped = sync_stopped;
     if !old_names.is_empty() {
         app.info(format!(
             "lazysift is now lazyissue: rename {} (the old names still work)",
             old_names.iter().map(|n| format!("{n} → {}", n.replace(".lazysift", ".lazyissue"))).collect::<Vec<_>>().join(", ")
         ));
+    }
+    if !spell_warnings.is_empty() {
+        app.error(spell_warnings.join(" · "));
     }
     app.reload();
 
@@ -173,6 +180,12 @@ fn show_config(loaded: Option<&config::Loaded>) {
     }
     for (name, short) in &l.display.people {
         println!("person:    {name} = {short}");
+    }
+    let s = &l.display.spell;
+    match (s.enabled, &s.languages) {
+        (Some(false), _) => println!("spelling:  off"),
+        (_, Some(langs)) => println!("spelling:  {} ({:?} underline)", langs.join(", "), s.underline),
+        (_, None) => println!("spelling:  the system's preferred languages ({:?} underline)", s.underline),
     }
     match &l.target {
         config::Target::GitHub { org, number, .. } => {
@@ -338,7 +351,10 @@ fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command
 }
 
 fn init_terminal() -> DefaultTerminal {
-    let t = ratatui::init();
+    // raw mode, alternate screen, restore on panic; then our own writer
+    drop(ratatui::init());
+    let backend = ratatui::backend::CrosstermBackend::new(spell::UndercurlWriter::new(std::io::stdout()));
+    let t = ratatui::Terminal::new(backend).expect("terminal size");
     // Bracketed paste: a paste arrives as one event (line breaks don't act as Enter).
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let _ = execute!(std::io::stdout(), EnableBracketedPaste); // not supported by the Windows console API

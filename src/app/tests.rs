@@ -686,6 +686,149 @@ fn text_box_undo_redo() {
     assert_eq!(t.text(), "Ohhello world?");
 }
 
+/// Spell checking: misspelled words in comments, titles and descriptions are drawn
+/// with the marker underline; names (groups) are not checked; nothing without a speller.
+#[test]
+fn misspelled_words_marked_in_text_boxes() {
+    struct Known;
+    impl crate::spell::Checker for Known {
+        fn check(&self, w: &str) -> bool {
+            ["the", "cat", "sat", "more", "text"].contains(&w)
+        }
+    }
+    let marked = |kind: InputKind, spell: bool| {
+        let (mut a, _rt) = app(&["A"]);
+        a.focus = Focus::List;
+        if spell {
+            a.spell = Some(crate::spell::Speller::ready(&["xx-YY"], vec![Box::new(Known)]));
+        }
+        let mut input = TextInput::new("the cat sta on `teh` mat\nmore txt");
+        input.cursor = 0;
+        a.input = Some(InputPopup { body: TextInput::new(""), in_body: false, kind, item_id: "A".into(), title: "t".into(), input });
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut a)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let mut words: Vec<String> = Vec::new();
+        for y in 0..30u16 {
+            let mut prev = false;
+            for x in 0..120u16 {
+                let c = &buf[(x, y)];
+                let m = c.underline_color == crate::spell::MARK && c.modifier.contains(ratatui::style::Modifier::UNDERLINED);
+                if m && !prev {
+                    words.push(String::new());
+                }
+                if m {
+                    words.last_mut().unwrap().push_str(c.symbol());
+                }
+                prev = m;
+            }
+        }
+        words
+    };
+    for kind in [InputKind::Comment, InputKind::Rename, InputKind::Body, InputKind::NewIssue] {
+        assert_eq!(marked(kind, true), ["sta", "on", "mat", "txt"], "{kind:?}");
+        assert!(marked(kind, false).is_empty(), "{kind:?}");
+    }
+    assert!(marked(InputKind::Separator, true).is_empty());
+}
+
+/// Two made-up languages for the spelling tests: their words, and a speller with them
+/// in the order given.
+struct Words(&'static [&'static str]);
+impl crate::spell::Checker for Words {
+    fn check(&self, w: &str) -> bool {
+        self.0.contains(&w)
+    }
+}
+const AA: &[&str] = &["the", "cat", "sat", "on", "a", "mat", "and", "looked", "at", "dog", "house", "here"];
+const BB: &[&str] = &["die", "katze", "sass", "auf", "der", "matte", "und", "sah", "den", "hund", "haus", "hier"];
+const AA_TEXT: &str = "the cat sat on the mat and looked at the dog";
+const BB_TEXT: &str = "die katze sass auf der matte und sah den hund an";
+
+fn speller(order: &[&str]) -> crate::spell::Speller {
+    let checkers: Vec<Box<dyn crate::spell::Checker>> =
+        order.iter().map(|l| Box::new(Words(if *l == "aa-AA" { AA } else { BB })) as Box<dyn crate::spell::Checker>).collect();
+    crate::spell::Speller::ready(order, checkers)
+}
+
+fn open_box(a: &mut App, kind: InputKind, id: &str, text: &str) {
+    a.input = Some(InputPopup { body: TextInput::new(""), in_body: false, kind, item_id: id.into(), title: "t".into(), input: TextInput::new(text) });
+}
+
+/// Auto: the language of the issue's text when a comment box opens, of the typed text
+/// once there is enough of it; else the first language of the list. Only that language
+/// checks the box.
+#[test]
+fn spelling_language_detected_per_box() {
+    for order in [["aa-AA", "bb-BB"], ["bb-BB", "aa-AA"]] {
+        let (mut a, _rt) = app(&["A", "B"]);
+        a.spell = Some(speller(&order));
+        let first = &order[0][..2];
+        // nothing to go by: the first language
+        open_box(&mut a, InputKind::Comment, "B", "");
+        assert_eq!(a.spell_active().unwrap().label, format!("{first} (auto) · ctrl-t"));
+        // the issue's description and comments are in bb
+        a.project.as_mut().unwrap().items[0].body = BB_TEXT.into();
+        let c = |b: &str| crate::model::Comment { author: "x".into(), body: b.into(), created_at: String::new() };
+        a.comments.insert("A".into(), CommentState::Loaded(vec![c("der hund und die katze")]));
+        open_box(&mut a, InputKind::Comment, "A", "");
+        let s = a.spell_active().unwrap();
+        assert_eq!(s.label, "bb (detected) · ctrl-t");
+        let bb = order.iter().position(|l| *l == "bb-BB");
+        assert_eq!(s.lang, bb);
+        // typing enough aa: aa
+        open_box(&mut a, InputKind::Comment, "A", AA_TEXT);
+        a.spell_box = None;
+        assert_eq!(a.spell_active().unwrap().label, "aa (detected) · ctrl-t");
+        // a short text in a new issue box: not enough, the first language
+        open_box(&mut a, InputKind::NewIssue, "", "the cat");
+        assert_eq!(a.spell_active().unwrap().label, format!("{first} (auto) · ctrl-t"));
+        a.input.as_mut().unwrap().body = TextInput::new(BB_TEXT);
+        assert_eq!(a.spell_active().unwrap().label, "bb (detected) · ctrl-t");
+        // boxes that aren't prose have no language
+        open_box(&mut a, InputKind::Separator, "", BB_TEXT);
+        assert!(a.spell_active().is_none());
+    }
+}
+
+/// Ctrl+T (and F7) cycles Auto → languages → Off → Auto; the choice is saved for the
+/// issue in the cache folder, Auto removes it; a new issue's choice isn't saved.
+#[test]
+fn spelling_language_cycled_and_saved_per_issue() {
+    let (mut a, _rt) = app(&["A", "B"]);
+    a.spell = Some(speller(&["aa-AA", "bb-BB"]));
+    let key = a.cache_key.clone();
+    let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    open_box(&mut a, InputKind::Comment, "A", BB_TEXT);
+    let label = |a: &mut App| a.spell_active().unwrap().label;
+    assert_eq!(label(&mut a), "bb (detected) · ctrl-t");
+    a.on_key(ctrl_t);
+    assert_eq!(label(&mut a), "aa · ctrl-t");
+    assert_eq!(crate::cache::load_spell(&key).get("A").map(String::as_str), Some("aa-AA"));
+    // the text is still the typed one: Ctrl+T didn't type a `t`
+    assert_eq!(a.input.as_ref().unwrap().input.text(), BB_TEXT);
+    a.on_key(KeyEvent::from(KeyCode::F(7)));
+    assert_eq!(label(&mut a), "bb · ctrl-t");
+    a.on_key(ctrl_t);
+    assert_eq!(label(&mut a), "spelling off · ctrl-t");
+    assert_eq!(a.spell_active().unwrap().lang, None);
+    assert_eq!(crate::cache::load_spell(&key).get("A").map(String::as_str), Some("off"));
+    // the next box of the same issue starts with the saved choice, also after a restart
+    open_box(&mut a, InputKind::Rename, "A", "x");
+    assert_eq!(label(&mut a), "spelling off · ctrl-t");
+    assert_eq!(a.spell_saved.get("A").map(String::as_str), Some("off"));
+    a.on_key(ctrl_t);
+    assert_eq!(label(&mut a), "aa (auto) · ctrl-t");
+    assert!(!crate::cache::load_spell(&key).contains_key("A"));
+    // another issue keeps Auto; a new issue's choice stays in its box
+    open_box(&mut a, InputKind::Comment, "B", "");
+    assert_eq!(label(&mut a), "aa (auto) · ctrl-t");
+    open_box(&mut a, InputKind::NewIssue, "", "");
+    a.on_key(ctrl_t);
+    assert_eq!(label(&mut a), "aa · ctrl-t");
+    assert!(crate::cache::load_spell(&key).keys().all(|k| k == "A" || k == "B") && !crate::cache::load_spell(&key).contains_key(""));
+}
+
 /// Ctrl+E is the end of the line (with Ctrl+A the start, as in a shell); Ctrl+X Ctrl+E
 /// continues in the external editor, in comments and descriptions.
 #[test]

@@ -31,6 +31,13 @@ impl App {
             self.ctrl_x = true;
             return self.info("Ctrl+X: Ctrl+E continues in your editor");
         }
+        // Ctrl+T (F7, Word's spelling key): the spelling language of a prose box
+        let prose = self.input.as_ref().is_some_and(|ip| {
+            matches!(ip.kind, InputKind::Comment | InputKind::Rename | InputKind::Body | InputKind::NewIssue)
+        });
+        if prose && ((ctrl && k.code == KeyCode::Char('t')) || k.code == KeyCode::F(7)) {
+            return self.spell_cycle();
+        }
         if !self.completion_key(k) {
             self.input_key_inner(k);
         }

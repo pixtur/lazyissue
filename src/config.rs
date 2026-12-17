@@ -26,6 +26,9 @@ struct RawConfig {
     /// Display name → short name for the assignee column, e.g. "Doe, Jane (ACME)" = "JD".
     #[serde(default)]
     people: BTreeMap<String, String>,
+    /// Spell checking in the text boxes (personal: usually in the local file).
+    #[serde(default)]
+    spell: crate::spell::SpellConfig,
 }
 
 /// What the issue list shows.
@@ -62,6 +65,7 @@ pub enum ListColumn {
 pub struct Display {
     pub list: ListConfig,
     pub people: BTreeMap<String, String>,
+    pub spell: crate::spell::SpellConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -271,7 +275,7 @@ fn load(files: &[PathBuf]) -> Result<Loaded> {
     let raw: RawConfig = toml::Value::Table(merged)
         .try_into()
         .with_context(|| format!("error in {names}"))?;
-    let display = Display { list: raw.list.clone(), people: raw.people.clone() };
+    let display = Display { list: raw.list.clone(), people: raw.people.clone(), spell: raw.spell.clone() };
     let target = resolve(raw).with_context(|| format!("error in {names}"))?;
     Ok(Loaded { target, display, files: files.to_vec() })
 }
@@ -569,6 +573,30 @@ Bug = "b"
         assert!(err(&format!("{base}[jira.board]\nid = 1\n[jira.board.columns]\nDoing = \"busy\"\n")).contains("busy"));
         assert!(err(&format!("{base}[list]\ncolumns = [\"title\", \"colour\"]\n")).contains("colour"));
         assert!(err(&format!("{base}[jira.fields]\nmilestone_pattern = \"(\"\n")).contains("milestone_pattern"));
+    }
+
+    /// `[spell]`: languages and folders from the local file, typos refused.
+    #[test]
+    fn spell_settings() {
+        use crate::spell::Underline;
+        let d = dir("spell");
+        std::fs::write(d.join(SHARED_FILE), "[github]\norg = \"example-org\"\nproject = 2\n").unwrap();
+        let l = find(&d).unwrap().unwrap();
+        assert_eq!(l.display.spell, Default::default());
+        std::fs::write(
+            d.join(LOCAL_FILE),
+            "[spell]\nlanguages = [\"xx-YY\", \"zz\"]\ndictionaries = [\"/opt/dicts\"]\nunderline = \"straight\"\n",
+        )
+        .unwrap();
+        let s = find(&d).unwrap().unwrap().display.spell;
+        assert_eq!(s.languages, Some(vec!["xx-YY".to_string(), "zz".to_string()]));
+        assert_eq!(s.dictionaries, vec![PathBuf::from("/opt/dicts")]);
+        assert_eq!((s.underline, s.enabled), (Underline::Straight, None));
+        std::fs::write(d.join(LOCAL_FILE), "[spell]\nenabled = false\nlanguage = \"xx\"\n").unwrap();
+        assert!(format!("{:#}", find(&d).unwrap_err()).contains("language"));
+        std::fs::write(d.join(LOCAL_FILE), "[spell]\nunderline = \"wavy\"\n").unwrap();
+        assert!(format!("{:#}", find(&d).unwrap_err()).contains("wavy"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

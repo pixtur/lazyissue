@@ -16,6 +16,7 @@ mod keys;
 mod ordering;
 mod popups;
 mod rows;
+mod spelling;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ mod text;
 mod view;
 
 pub use changes::*;
+pub use spelling::*;
 pub use sync::*;
 pub use text::*;
 
@@ -547,6 +549,12 @@ pub struct App {
     /// Wrap width of the multi-line input currently shown (set by the renderer).
     pub input_wrap: usize,
     pub editor_height: usize,
+    /// Spell checking for the text boxes (None: off, also in tests).
+    pub spell: Option<crate::spell::Speller>,
+    /// The language state of the open text box.
+    pub spell_box: Option<SpellBox>,
+    /// Spelling language picked per issue (id → tag or `off`), from the cache folder.
+    pub spell_saved: std::collections::BTreeMap<String, String>,
     /// The completion list of the text box (`@` people, `#` issues), if open.
     pub completion: Option<Completion>,
     /// Esc closed the completion of the token starting here: not shown again for it.
@@ -640,6 +648,7 @@ impl App {
     ) -> Self {
         let cache_key = backend.cache_key();
         let project = crate::cache::load(&cache_key);
+        let spell_saved = crate::cache::load_spell(&cache_key);
         let (seps, seps_error) = match crate::cache::load_separators(&cache_key) {
             Ok(s) => (s, None),
             Err(e) => (SeparatorFile::default(), Some(e)),
@@ -692,6 +701,9 @@ impl App {
             editor_scroll: 0,
             input_wrap: 60,
             editor_height: 20,
+            spell: None,
+            spell_box: None,
+            spell_saved,
             editor_esc_armed: false,
             completion: None,
             completion_off: None,

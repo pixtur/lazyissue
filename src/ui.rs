@@ -2345,17 +2345,89 @@ fn sync_mark(app: &App) -> String {
     }
 }
 
+/// The misspelled words of a text box among the rows `rows` (wrapped rows as from
+/// `wrap_rows`). The word at the cursor of a focused box is still being typed.
+/// A box's key hints with its spelling label (`de (detected) · ctrl-t`) in front.
+fn with_spell(hint: &str, label: Option<&str>) -> String {
+    match label {
+        Some(l) if hint.is_empty() => l.to_string(),
+        Some(l) => format!("{l} · {hint}"),
+        None => hint.to_string(),
+    }
+}
+
+/// A speller and the language that checks a text box (None: not checked).
+type SpellLang<'a> = Option<(&'a crate::spell::Speller, usize)>;
+
+/// The speller and language for the open text box, and the label for its border.
+fn spell_for_box(app: &mut App) -> (Option<usize>, Option<String>) {
+    match app.spell_active() {
+        Some(a) => (a.lang, Some(a.label)),
+        None => (None, None),
+    }
+}
+
+fn spell_marks(spell: SpellLang, chars: &[char], rows: &[(usize, usize, bool)], cursor: Option<usize>) -> Vec<std::ops::Range<usize>> {
+    match (spell, rows.first(), rows.last()) {
+        (Some((sp, lang)), Some(first), Some(last)) => sp.misspelled(lang, chars, first.0..last.1, cursor),
+        _ => Vec::new(),
+    }
+}
+
+/// A misspelled word: underlined in the marker color (curly in the terminal, see
+/// `spell::UndercurlWriter`).
+fn spell_style(style: Style) -> Style {
+    style.underlined().underline_color(crate::spell::MARK)
+}
+
+/// The spans of the text box row `chars[s..e]`: the text in `style`, misspelled words
+/// (`bad`) marked, the cursor (when it is on this row) as a block.
+fn text_spans(chars: &[char], (s, e): (usize, usize), cursor: Option<usize>, style: Style, bad: &[std::ops::Range<usize>]) -> Vec<Span<'static>> {
+    let cursor_style = Style::default().bg(LAVENDER).fg(BASE);
+    let cursor = cursor.filter(|&c| c >= s && c <= e);
+    let mut cuts = vec![s, e];
+    cuts.extend(cursor.into_iter().flat_map(|c| [c, (c + 1).min(e)]));
+    cuts.extend(bad.iter().flat_map(|r| [r.start, r.end]).filter(|&k| k > s && k < e));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut spans: Vec<Span<'static>> = cuts
+        .windows(2)
+        .map(|w| {
+            let st = if cursor == Some(w[0]) {
+                cursor_style
+            } else if bad.iter().any(|r| r.start <= w[0] && w[1] <= r.end) {
+                spell_style(style)
+            } else {
+                style
+            };
+            Span::styled(chars[w[0]..w[1]].iter().collect::<String>(), st)
+        })
+        .collect();
+    if cursor == Some(e) {
+        spans.push(Span::styled(" ", cursor_style));
+    }
+    spans
+}
+
 /// Rows of a text input wrapped to `width`, scrolled so the cursor (shown only when
 /// `focused`) stays inside `view` rows.
 /// `hangs`: per logical line, how far its wrapped rows are indented (empty: none).
-fn input_rows(inp: &crate::app::TextInput, width: usize, view: usize, focused: bool, style: Style, hangs: &[usize]) -> Vec<Line<'static>> {
-    let cursor_style = Style::default().bg(LAVENDER).fg(BASE);
+fn input_rows(
+    inp: &crate::app::TextInput,
+    width: usize,
+    view: usize,
+    focused: bool,
+    style: Style,
+    hangs: &[usize],
+    spell: SpellLang,
+) -> Vec<Line<'static>> {
     let chars = &inp.chars;
     let cursor = inp.cursor;
     let rows = wrap_rows(chars, width);
     let cur_row = rows.iter().position(|&(s, e, last)| s <= cursor && (cursor < e || (cursor == e && last))).unwrap_or(0);
     let top = if focused { cur_row.saturating_sub(view.saturating_sub(1)) } else { 0 };
-    let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    let shown = &rows[top.min(rows.len())..(top + view).min(rows.len())];
+    let bad = spell_marks(spell, chars, shown, focused.then_some(cursor));
     rows.iter()
         .enumerate()
         .skip(top)
@@ -2370,17 +2442,8 @@ fn input_rows(inp: &crate::app::TextInput, width: usize, view: usize, focused: b
                     spans.push(Span::raw(" ".repeat(hang)));
                 }
             }
-            if focused && row == cur_row {
-                spans.push(Span::styled(text(s, cursor), style));
-                if cursor < e {
-                    spans.push(Span::styled(chars[cursor].to_string(), cursor_style));
-                    spans.push(Span::styled(text(cursor + 1, e), style));
-                } else {
-                    spans.push(Span::styled(" ", cursor_style));
-                }
-            } else {
-                spans.push(Span::styled(text(s, e), style));
-            }
+            let cur = (focused && row == cur_row).then_some(cursor);
+            spans.extend(text_spans(chars, (s, e), cur, style, &bad));
             Line::from(spans)
         })
         .collect()
@@ -2401,6 +2464,8 @@ fn input_row_lines(inp: &crate::app::TextInput, width: usize, view: usize, focus
 /// The new-issue box: the title, a rule, the description (gone while the title is a
 /// `- ` list: one issue per line).
 fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
+    let (spell_lang, spell_label) = spell_for_box(app);
+    let spell = app.spell.as_ref().zip(spell_lang);
     let Some(ip) = app.input.as_ref() else { return };
     let w = area.width.saturating_sub(4).min(76);
     // borders (2) + left pad (1) + room for the end-of-line cursor (1)
@@ -2443,7 +2508,7 @@ fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
         vec![placeholder("Title  (start with - for several issues, one per line)", !ip.in_body)]
     } else {
         let style = fg(TEXT).bold();
-        let mut rows = input_rows(&ip.input, title_w, title_rows, !ip.in_body, style, &hangs);
+        let mut rows = input_rows(&ip.input, title_w, title_rows, !ip.in_body, style, &hangs, spell);
         if list {
             // description lines dimmed (their wrapped rows too)
             let desc = crate::app::issue_list_desc_lines(&title);
@@ -2451,7 +2516,9 @@ fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
             for (row, line) in rows.iter_mut().zip(starts) {
                 if desc.get(line).copied().unwrap_or(false) {
                     for s in row.spans.iter_mut().filter(|s| s.style.bg.is_none()) {
-                        s.style = fg(DESC_COLOR);
+                        // a spelling mark stays
+                        let marked = s.style.underline_color == Some(crate::spell::MARK);
+                        s.style = if marked { spell_style(fg(DESC_COLOR)) } else { fg(DESC_COLOR) };
                     }
                 }
             }
@@ -2463,7 +2530,7 @@ fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
         if ip.body.chars.is_empty() {
             lines.push(placeholder("Description  (markdown, optional)", ip.in_body));
         } else {
-            lines.extend(input_rows(&ip.body, width, body_rows, ip.in_body, fg(TEXT), &[]));
+            lines.extend(input_rows(&ip.body, width, body_rows, ip.in_body, fg(TEXT), &[], spell));
         }
     }
     let create = if crate::KITTY_KEYS.load(std::sync::atomic::Ordering::Relaxed) { "ctrl-enter" } else { "alt-enter / ctrl-s" };
@@ -2490,6 +2557,10 @@ fn draw_new_issue(f: &mut Frame, area: Rect, app: &mut App) {
     };
     let room = (w as usize).saturating_sub(6);
     let mut parts = parts;
+    // the spelling language: after the main action, before the rest
+    if let Some(l) = spell_label {
+        parts.insert(1, (2, l));
+    }
     let joined = |p: &[(u8, String)]| p.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join(" · ");
     while joined(&parts).width() > room && parts.len() > 1 {
         let worst = parts.iter().enumerate().max_by_key(|(_, (k, _))| *k).map(|(i, _)| i).unwrap();
@@ -2564,6 +2635,9 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
     if ip.kind == InputKind::NewIssue {
         return draw_new_issue(f, area, app);
     }
+    let (spell_lang, spell_label) = spell_for_box(app);
+    let spell = app.spell.as_ref().zip(spell_lang);
+    let Some(ip) = app.input.as_ref() else { return };
     let comment = ip.kind == InputKind::Comment;
     let cursor_style = Style::default().bg(LAVENDER).fg(BASE);
     let w = area.width.saturating_sub(4).min(76);
@@ -2598,20 +2672,11 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
         } else if cur_row >= app.editor_scroll + view {
             app.editor_scroll = cur_row + 1 - view;
         }
+        let shown = &rows[app.editor_scroll.min(rows.len())..(app.editor_scroll + view).min(rows.len())];
+        let bad = spell_marks(spell, chars, shown, Some(cursor));
         for (row, &(s, e, _)) in rows.iter().enumerate().skip(app.editor_scroll).take(view) {
-            let style = fg(TEXT);
             let mut spans = vec![Span::raw(" ")];
-            if row == cur_row {
-                spans.push(Span::styled(chars[s..cursor].iter().collect::<String>(), style));
-                if cursor < e {
-                    spans.push(Span::styled(chars[cursor].to_string(), cursor_style));
-                    spans.push(Span::styled(chars[cursor + 1..e].iter().collect::<String>(), style));
-                } else {
-                    spans.push(Span::styled(" ", cursor_style));
-                }
-            } else {
-                spans.push(Span::styled(chars[s..e].iter().collect::<String>(), style));
-            }
+            spans.extend(text_spans(chars, (s, e), (row == cur_row).then_some(cursor), fg(TEXT), &bad));
             lines.push(Line::from(spans));
         }
     }
@@ -2628,6 +2693,8 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
         InputKind::Separator => "enter save (empty = plain line) · esc cancel",
         InputKind::NewIssue | InputKind::Body => "",
     };
+    // room for the spelling label: a new line on Enter goes without saying
+    let hint = if spell_label.is_some() { hint.replace(" · enter newline", "") } else { hint.to_string() };
     f.render_widget(Clear, r);
     f.render_widget(
         Paragraph::new(lines).block(
@@ -2636,7 +2703,7 @@ fn draw_input(f: &mut Frame, area: Rect, app: &mut App) {
                 .border_style(fg(LAVENDER))
                 .style(Style::default().bg(BASE))
                 .title(Line::styled(format!(" {} ", ip.title), fg(BLUE).bold()))
-                .title_bottom(segs(&[(hint.into(), OVERLAY0)], LAVENDER)),
+                .title_bottom(segs(&[(with_spell(&hint, spell_label.as_deref()), OVERLAY0)], LAVENDER)),
         ),
         r,
     );
@@ -2665,6 +2732,8 @@ fn md_style(k: MdKind) -> Style {
 
 /// Full-size inline editor for an issue description (soft-wrapped, scrolling).
 fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
+    let (spell_lang, spell_label) = spell_for_box(app);
+    let spell = app.spell.as_ref().zip(spell_lang);
     let Some(ip) = app.input.as_ref() else { return };
     let r = Rect {
         x: area.x + 2,
@@ -2685,7 +2754,7 @@ fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
         .border_style(fg(LAVENDER))
         .style(Style::default().bg(BASE))
         .title(Line::styled(format!(" {} ", trunc(&ip.title, r.width as usize - 6)), fg(BLUE).bold()))
-        .title_bottom(segs(&[(hint.into(), OVERLAY0)], LAVENDER));
+        .title_bottom(segs(&[(with_spell(hint, spell_label.as_deref()), OVERLAY0)], LAVENDER));
     f.render_widget(Clear, r);
     let inner = block.inner(r);
     f.render_widget(block, r);
@@ -2736,29 +2805,14 @@ fn draw_editor(f: &mut Frame, area: Rect, app: &mut App) {
     } else if cur_row >= app.editor_scroll + h {
         app.editor_scroll = cur_row + 1 - h;
     }
-    let cursor_style = Style::default().bg(LAVENDER).fg(BASE);
+    let shown: Vec<(usize, usize, bool)> = segs_v.iter().skip(app.editor_scroll).take(h).map(|&(s, e, l, _)| (s, e, l)).collect();
+    let bad = spell_marks(spell, chars, &shown, Some(cursor));
     let lines: Vec<Line> = segs_v
         .iter()
         .enumerate()
         .skip(app.editor_scroll)
         .take(h)
-        .map(|(row, &(s, e, _, kind))| {
-            let style = md_style(kind);
-            let mut spans: Vec<Span> = Vec::new();
-            if row == cur_row {
-                let before: String = chars[s..cursor.max(s).min(e)].iter().collect();
-                spans.push(Span::styled(before, style));
-                if cursor < e {
-                    spans.push(Span::styled(chars[cursor].to_string(), cursor_style));
-                    spans.push(Span::styled(chars[cursor + 1..e].iter().collect::<String>(), style));
-                } else {
-                    spans.push(Span::styled(" ", cursor_style));
-                }
-            } else {
-                spans.push(Span::styled(chars[s..e].iter().collect::<String>(), style));
-            }
-            Line::from(spans)
-        })
+        .map(|(row, &(s, e, _, kind))| Line::from(text_spans(chars, (s, e), (row == cur_row).then_some(cursor), md_style(kind), &bad)))
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
     // scroll indicator
