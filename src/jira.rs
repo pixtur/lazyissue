@@ -2046,6 +2046,7 @@ pub fn build_project(cfg: &JiraConfig, inp: &Inputs) -> Project {
         priorities,
         usual_priority,
         jira: true,
+        status_roles: Vec::new(), // statuses are board columns with their own roles
         link_types: Vec::new(),
         warnings,
     }

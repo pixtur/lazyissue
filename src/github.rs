@@ -1,4 +1,5 @@
 use crate::backend::{Backend, BoxFut, Created, RemoteOp};
+use crate::config::GithubFields;
 use crate::model::*;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -49,7 +50,7 @@ query($org:String!,$num:Int!){ viewer{ login }
     repositories(first:20){ nodes{ nameWithOwner } }
     fields(first:50){ nodes{ __typename
       ... on ProjectV2FieldCommon{ id name }
-      ... on ProjectV2SingleSelectField{ options{ id name } } } } } } } }"#;
+      ... on ProjectV2SingleSelectField{ options{ id name color } } } } } } } }"#;
 
 const ITEMS_QUERY: &str = r#"
 query($org:String!,$num:Int!,$after:String){
@@ -241,7 +242,7 @@ impl Client {
         Ok(number)
     }
 
-    pub async fn load_project(&self, org: &str, num: i64) -> Result<Project> {
+    pub async fn load_project(&self, org: &str, num: i64, fields: &GithubFields) -> Result<Project> {
         let meta = self
             .graphql(META_QUERY, json!({"org": org, "num": num}))
             .await?;
@@ -256,23 +257,34 @@ impl Client {
             if s(f, "__typename").as_deref() != Some("ProjectV2SingleSelectField") {
                 continue;
             }
+            let opts: Vec<&Value> = f["options"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
             let sf = SelectField {
                 id: s(f, "id").unwrap_or_default(),
-                options: f["options"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .map(|o| (s(o, "id").unwrap_or_default(), s(o, "name").unwrap_or_default()))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                options: opts.iter().map(|o| (s(o, "id").unwrap_or_default(), s(o, "name").unwrap_or_default())).collect(),
+                colors: opts.iter().filter_map(|o| Some((s(o, "name")?, s(o, "color")?))).collect(),
             };
-            match s(f, "name").as_deref() {
-                Some("Status") => status_field = Some(sf),
-                Some("Size") => size_field = Some(sf),
-                _ => {}
+            let name = s(f, "name").unwrap_or_default();
+            if name == fields.status_field {
+                status_field = Some(sf);
+            } else if name == fields.size_field {
+                size_field = Some(sf);
             }
         }
+        // roles of the status options: configured, else by position (last: done)
+        let mut warnings = Vec::new();
+        let status_roles = match &status_field {
+            Some(sf) => {
+                let (roles, unknown) = crate::model::status_roles(&sf.names(), &fields.status_roles);
+                for n in unknown {
+                    warnings.push(format!("[github.status] names \"{n}\", which isn't an option of {}", fields.status_field));
+                }
+                roles
+            }
+            None => {
+                warnings.push(format!("the project has no single-select field \"{}\" (github.status_field)", fields.status_field));
+                Vec::new()
+            }
+        };
 
         // Items come in pages of 100 in project order. If the order changes on GitHub
         // while paging (e.g. our own sync queue moving items), an item can appear on two
@@ -287,7 +299,7 @@ impl Client {
                     .await?;
                 let conn = &d["repositoryOwner"]["projectV2"]["items"];
                 for n in conn["nodes"].as_array().into_iter().flatten() {
-                    items.push(parse_item(n));
+                    items.push(parse_item(n, fields));
                 }
                 if conn["pageInfo"]["hasNextPage"].as_bool() == Some(true) {
                     after = s(&conn["pageInfo"], "endCursor");
@@ -307,7 +319,6 @@ impl Client {
         repo_names.sort();
         repo_names.dedup();
         let mut repos = Vec::new();
-        let mut warnings = Vec::new();
         for full in repo_names {
             let Some((owner, name)) = full.split_once('/') else { continue };
             let d = self
@@ -368,6 +379,7 @@ impl Client {
             items,
             viewer: meta["viewer"]["login"].as_str().unwrap_or("me").to_string(),
             issue_types,
+            status_roles,
             warnings,
             ..Default::default()
         })
@@ -510,7 +522,7 @@ impl Client {
     }
 }
 
-fn parse_item(n: &Value) -> Item {
+fn parse_item(n: &Value, fields: &GithubFields) -> Item {
     let c = &n["content"];
     let kind = match n["type"].as_str() {
         Some("ISSUE") => Kind::Issue,
@@ -522,8 +534,8 @@ fn parse_item(n: &Value) -> Item {
     let mut size = None;
     for fv in nodes(n, "fieldValues") {
         match fv["field"]["name"].as_str() {
-            Some("Status") => status = s(fv, "name"),
-            Some("Size") => size = s(fv, "name"),
+            Some(f) if f == fields.status_field => status = s(fv, "name"),
+            Some(f) if f == fields.size_field => size = s(fv, "name"),
             _ => {}
         }
     }
@@ -583,11 +595,12 @@ pub struct GitHub {
     client: Client,
     org: String,
     number: i64,
+    fields: GithubFields,
 }
 
 impl GitHub {
-    pub fn new(client: Client, org: String, number: i64) -> Self {
-        Self { client, org, number }
+    pub fn new(client: Client, org: String, number: i64, fields: GithubFields) -> Self {
+        Self { client, org, number, fields }
     }
 }
 
@@ -601,7 +614,7 @@ impl Backend for GitHub {
         format!("{}-{}", crate::cache::safe_name(&self.org), self.number)
     }
     fn load(&self) -> BoxFut<'_, Project> {
-        Box::pin(self.client.load_project(&self.org, self.number))
+        Box::pin(self.client.load_project(&self.org, self.number, &self.fields))
     }
     fn comments<'a>(&'a self, content_id: &'a str) -> BoxFut<'a, Vec<Comment>> {
         Box::pin(self.client.comments(content_id))

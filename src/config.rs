@@ -76,6 +76,32 @@ enum BackendKind {
 pub struct GithubConfig {
     pub org: String,
     pub project: i64,
+    /// Name of the project's single-select field shown as status (default: GitHub's
+    /// built-in `Status`).
+    pub status_field: Option<String>,
+    /// Name of the single-select field shown as size (default `Size`, as in GitHub's
+    /// project templates); a project without it has no size.
+    pub size_field: Option<String>,
+    /// Role per status option. Options not listed: the last one is `done`, the others
+    /// `active`. `d` sets the first `done` option, `x` the first `closed` one (else the
+    /// `done` one), new and reopened issues get the first `active` one.
+    #[serde(default)]
+    pub status: BTreeMap<String, Role>,
+}
+
+/// How lazyissue reads a GitHub project's fields (from `[github]`; defaults without it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GithubFields {
+    pub status_field: String,
+    pub size_field: String,
+    pub status_roles: BTreeMap<String, Role>,
+}
+
+impl Default for GithubFields {
+    fn default() -> Self {
+        // GitHub's own names: the built-in field and the one in its project templates
+        Self { status_field: "Status".into(), size_field: "Size".into(), status_roles: BTreeMap::new() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -189,7 +215,7 @@ pub struct JiraCreate {
 /// What lazyissue should open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    GitHub { org: String, number: i64 },
+    GitHub { org: String, number: i64, fields: GithubFields },
     Jira(JiraConfig),
 }
 
@@ -281,7 +307,13 @@ fn resolve(raw: RawConfig) -> Result<Target> {
             if g.project <= 0 {
                 bail!("github.project must be a positive project number");
             }
-            Ok(Target::GitHub { org: g.org.trim().to_string(), number: g.project })
+            let d = GithubFields::default();
+            let fields = GithubFields {
+                status_field: g.status_field.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(d.status_field),
+                size_field: g.size_field.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(d.size_field),
+                status_roles: g.status,
+            };
+            Ok(Target::GitHub { org: g.org.trim().to_string(), number: g.project, fields })
         }
         BackendKind::Jira => {
             let mut j = raw.jira.ok_or_else(|| anyhow!("backend = \"jira\" needs a [jira] section"))?;
@@ -398,7 +430,7 @@ mod tests {
         let d = dir("local");
         std::fs::write(d.join(LOCAL_FILE), "[github]\norg = \"example-org\"\nproject = 7\n").unwrap();
         let l = find(&d).unwrap().unwrap();
-        assert_eq!(l.target, Target::GitHub { org: "example-org".into(), number: 7 });
+        assert_eq!(l.target, Target::GitHub { org: "example-org".into(), number: 7, fields: Default::default() });
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -460,11 +492,11 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(OLD_SHARED_FILE), "[github]\norg = \"example-org\"\nproject = 2\n").unwrap();
         let l = find(&d).unwrap().unwrap();
-        assert_eq!(l.target, Target::GitHub { org: "example-org".into(), number: 2 });
+        assert_eq!(l.target, Target::GitHub { org: "example-org".into(), number: 2, fields: Default::default() });
         assert_eq!(old_names(&l.files), vec![OLD_SHARED_FILE.to_string()]);
         std::fs::write(d.join(SHARED_FILE), "[github]\norg = \"other-org\"\nproject = 5\n").unwrap();
         let l = find(&d).unwrap().unwrap();
-        assert_eq!(l.target, Target::GitHub { org: "other-org".into(), number: 5 });
+        assert_eq!(l.target, Target::GitHub { org: "other-org".into(), number: 5, fields: Default::default() });
         assert!(old_names(&l.files).is_empty());
         // writes stay out of the shared file under its old name too
         std::fs::remove_file(d.join(SHARED_FILE)).unwrap();
@@ -542,7 +574,21 @@ Bug = "b"
     #[test]
     fn explicit_backend_picks_one_of_two_sections() {
         let t = parse("backend = \"github\"\n[github]\norg = \"o\"\nproject = 3\n[jira]\nurl = \"https://x\"\nscope = \"a\"\n");
-        assert_eq!(t.unwrap(), Target::GitHub { org: "o".into(), number: 3 });
+        assert_eq!(t.unwrap(), Target::GitHub { org: "o".into(), number: 3, fields: Default::default() });
+    }
+
+    /// GitHub: field names and status roles from config; unknown roles are refused.
+    #[test]
+    fn github_fields_and_status_roles() {
+        let t = parse(
+            "[github]\norg = \"example-org\"\nproject = 4\nstatus_field = \"Stage\"\nsize_field = \"Effort\"\n\
+             [github.status]\nShipped = \"done\"\nDropped = \"closed\"\n",
+        );
+        let Ok(Target::GitHub { fields, .. }) = t else { panic!("{t:?}") };
+        assert_eq!((fields.status_field.as_str(), fields.size_field.as_str()), ("Stage", "Effort"));
+        assert_eq!(fields.status_roles.get("Dropped"), Some(&Role::Closed));
+        let err = parse("[github]\norg = \"o\"\nproject = 1\n[github.status]\nShipped = \"finished\"\n").unwrap_err();
+        assert!(format!("{err:#}").contains("finished"), "{err:#}");
     }
 
     #[test]

@@ -1345,7 +1345,7 @@ impl App {
             let Some(it) = p.items.iter().find(|i| &i.id == id) else { continue };
             for f in SIDEBAR {
                 for e in self.entries(f) {
-                    if e.filter != Filt::Any && Self::panel_match(f, &e.filter, it) {
+                    if e.filter != Filt::Any && self.panel_match(f, &e.filter, it) {
                         out.insert((f, e.label.clone()));
                     }
                 }
@@ -1516,7 +1516,7 @@ impl App {
                 }
                 if let Some(sf) = &p.status_field {
                     for n in sf.names() {
-                        v.push(e(&n, Filt::Is(n.clone()), theme::status_color(Some(&n)), "●"));
+                        v.push(e(&n, Filt::Is(n.clone()), theme::status_color(p, Some(&n)), "●"));
                     }
                 }
                 v.push(e("No status", Filt::Missing, theme::OVERLAY0, "○"));
@@ -1615,7 +1615,7 @@ impl App {
             .unwrap_or(Filt::Any)
     }
 
-    pub fn panel_match(f: Focus, filt: &Filt, it: &Item) -> bool {
+    pub fn panel_match(&self, f: Focus, filt: &Filt, it: &Item) -> bool {
         match (f, filt) {
             (_, Filt::Any) => true,
             (Focus::Milestones, Filt::Missing) => it.milestone.is_none(),
@@ -1630,7 +1630,7 @@ impl App {
             (Focus::State, Filt::Is(t)) => match t.as_str() {
                 "open" => !it.closed,
                 "closed" => it.closed,
-                _ => is_mismatch(it),
+                _ => self.project.as_ref().is_some_and(|p| is_mismatch(p, it)),
             },
             _ => true,
         }
@@ -1686,7 +1686,7 @@ impl App {
         filters
             .iter()
             .filter(|(f, _)| Some(*f) != skip)
-            .all(|(f, filt)| Self::panel_match(*f, filt, it))
+            .all(|(f, filt)| self.panel_match(*f, filt, it))
             && self.search_match(it)
     }
 
@@ -1727,7 +1727,7 @@ impl App {
             .collect();
         entries
             .iter()
-            .map(|e| base.iter().filter(|it| Self::panel_match(f, &e.filter, it)).count())
+            .map(|e| base.iter().filter(|it| self.panel_match(f, &e.filter, it)).count())
             .collect()
     }
 
@@ -1966,7 +1966,7 @@ impl App {
         let status_name = match self.filter_of(Focus::Status) {
             Filt::Is(s) => Some(s),
             Filt::Missing => None, // "No status" view: keep it visible there
-            Filt::Any => Some("Todo".to_string()),
+            Filt::Any => p.start_status().map(String::from),
         };
         let status = status_name.as_ref().and_then(|s| {
             let f = p.status_field.as_ref()?;
@@ -2205,7 +2205,7 @@ impl App {
         (0..p.items.len())
             .filter(|&i| {
                 let it = &p.items[i];
-                self.search_match(it) && !filters.iter().all(|(f, filt)| Self::panel_match(*f, filt, it))
+                self.search_match(it) && !filters.iter().all(|(f, filt)| self.panel_match(*f, filt, it))
             })
             .collect()
     }
@@ -2668,14 +2668,15 @@ impl App {
     /// all already are. Returns (changes, reopen).
     fn resolve_changes(&self, targets: &[String], not_planned: bool) -> Option<(Vec<Change>, bool)> {
         let p = self.project.as_ref()?;
-        let status = if not_planned { "Closed" } else { "Done" };
-        let has_status = p.status_field.as_ref().is_some_and(|f| f.option_id(status).is_some());
+        // the status options by role (config, else option order), never by name
+        let done = p.status_with_role(Role::Done);
+        let status = if not_planned { p.status_with_role(Role::Closed).or(done) } else { done };
         let items: Vec<&Item> = p.items.iter().filter(|i| targets.contains(&i.id)).collect();
         let reason = if not_planned { "NOT_PLANNED" } else { "COMPLETED" };
         let resolved = |i: &Item| {
             i.closed
                 && (i.kind == Kind::PullRequest || i.state_reason.as_deref() == Some(reason))
-                && (!has_status || i.status.as_deref() == Some(status))
+                && (status.is_none() || i.status.as_deref() == status)
         };
         let reopen = !items.is_empty() && items.iter().all(|i| resolved(i));
         let mut changes = Vec::new();
@@ -2688,11 +2689,8 @@ impl App {
                 changes.push(Change::Closed { item: it.id.clone(), closed: false, not_planned: false });
             }
             changes.push(Change::Closed { item: it.id.clone(), closed: !reopen, not_planned });
-            if has_status || reopen {
-                changes.push(Change::Status {
-                    item: it.id.clone(),
-                    to: Some(if reopen { "Todo" } else { status }.into()),
-                });
+            if let Some(to) = if reopen { p.start_status() } else { status } {
+                changes.push(Change::Status { item: it.id.clone(), to: Some(to.into()) });
             }
         }
         Some((changes, reopen))
@@ -3450,9 +3448,9 @@ impl App {
                         let mut o = vec![none("(none)")];
                         for n in field.names() {
                             let color = if kind == PopupKind::Status {
-                                theme::status_color(Some(&n))
+                                theme::status_color(p, Some(&n))
                             } else {
-                                theme::size_color(&n)
+                                theme::size_color(p, &n)
                             };
                             o.push(PopOpt { name: n.clone(), value: Some(n), color, checked: false });
                         }
@@ -5585,14 +5583,14 @@ fn set_select(p: &mut Project, item: String, to: Option<String>, status: bool) -
     )))
 }
 
-/// Issue state and project Status disagree (e.g. open but Status Done,
-/// or closed but still Todo).
-pub fn is_mismatch(it: &Item) -> bool {
-    if !matches!(it.kind, Kind::Issue | Kind::PullRequest) {
+/// Issue state and project Status disagree: open in a `done` / `closed` status, or
+/// closed in another one (by the roles of the status options, never by name).
+pub fn is_mismatch(p: &Project, it: &Item) -> bool {
+    if !matches!(it.kind, Kind::Issue | Kind::PullRequest) || p.status_roles.is_empty() {
         return false;
     }
-    let done_status = matches!(it.status.as_deref(), Some("Done") | Some("Closed"));
-    done_status != it.closed
+    let finished = it.status.as_deref().and_then(|s| p.status_role(s)).is_some_and(|r| matches!(r, Role::Done | Role::Closed));
+    finished != it.closed
 }
 
 /// Clipboard text for "copy link": the URLs one per line, and an HTML form with
@@ -5720,7 +5718,7 @@ mod tests {
         static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
         let num = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // own project number per test → own separator/state files (tests run in parallel)
-        let backend = crate::github::GitHub::new(crate::github::Client::new("x".into()), "test-org".into(), num);
+        let backend = crate::github::GitHub::new(crate::github::Client::new("x".into()), "test-org".into(), num, Default::default());
         let mut a = App::new(Arc::new(backend), Default::default(), rt.handle().clone(), msg_tx, op_tx);
         a.project = Some(Project {
             id: "P".into(),
@@ -6934,6 +6932,65 @@ mod tests {
         a.on_key(k('r'));
         assert!(a.input.is_none(), "title is not on the field allowlist");
         assert!(sent_ops().is_empty());
+    }
+
+    /// GitHub `d` / `x` / reopen, new issues and Mismatch go by the roles of the status
+    /// options, never by their names: two made-up projects, one with the defaults (last
+    /// option done), one with roles from config.
+    #[test]
+    fn github_status_by_role_not_name() {
+        use std::collections::BTreeMap;
+        let cases: [(&[&str], BTreeMap<String, Role>, &str, &str, &str); 2] = [
+            // defaults: no closed option, so `x` uses the done one
+            (&["Todo", "In Progress", "Done"], BTreeMap::new(), "Done", "Done", "Todo"),
+            (
+                &["Backlog", "Doing", "Shipped", "Dropped"],
+                [("Backlog".to_string(), Role::Muted), ("Shipped".to_string(), Role::Done), ("Dropped".to_string(), Role::Closed)].into(),
+                "Shipped",
+                "Dropped",
+                "Doing",
+            ),
+        ];
+        for (options, configured, done, closed, start) in cases {
+            let (mut a, _rt) = app(&["A", "B"]);
+            let p = a.project.as_mut().unwrap();
+            let names: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+            let (roles, unknown) = crate::model::status_roles(&names, &configured);
+            assert!(unknown.is_empty());
+            p.status_roles = roles;
+            p.status_field = Some(SelectField {
+                id: "F".into(),
+                options: names.iter().map(|n| (format!("opt-{n}"), n.clone())).collect(),
+                colors: Default::default(),
+            });
+            for it in p.items.iter_mut() {
+                it.status = Some(start.into());
+                it.content_id = Some(format!("I_{}", it.id));
+            }
+            assert_eq!(p.start_status(), Some(start));
+            a.focus = Focus::List;
+            let st = |a: &App| a.project.as_ref().unwrap().items[0].status.clone().unwrap_or_default();
+            let k = |c: char| KeyEvent::from(KeyCode::Char(c));
+            // selected, not focused: the Open filter hides A once it is closed
+            a.selected.insert("A".into());
+            a.on_key(k('d'));
+            assert_eq!(st(&a), done, "{options:?}");
+            assert!(a.project.as_ref().unwrap().items[0].closed);
+            a.on_key(k('d')); // again: reopen
+            assert_eq!(st(&a), start, "{options:?}");
+            a.on_key(k('x'));
+            assert_eq!(st(&a), closed, "{options:?}");
+            // Mismatch: open in a finished status, closed in an unfinished one
+            let p = a.project.as_mut().unwrap();
+            assert!(!is_mismatch(p, &p.items[0]));
+            p.items[0].closed = false;
+            assert!(is_mismatch(p, &p.items[0]), "open but {closed}");
+            p.items[1].closed = true;
+            assert!(is_mismatch(p, &p.items[1]), "closed but {start}");
+        }
+        // a configured name that isn't an option: reported
+        let (_, unknown) = crate::model::status_roles(&["Todo".into()], &[("Done".to_string(), Role::Done)].into());
+        assert_eq!(unknown, vec!["Done".to_string()]);
     }
 
     /// Undo would overwrite a change someone else made since (a tracker without its own
@@ -8555,7 +8612,7 @@ mod tests {
         }
         let (mut a, rt) = app(&["A"]);
         let client = crate::github::Client::new(crate::github::get_token().unwrap());
-        let backend = crate::github::GitHub::new(client, "tixl3d".into(), 3);
+        let backend = crate::github::GitHub::new(client, "tixl3d".into(), 3, Default::default());
         let p = rt.block_on(backend.load()).unwrap();
         println!("types: {:?}", p.issue_types.iter().map(|t| (&t.name, &t.color)).collect::<Vec<_>>());
         println!("typed items: {}", p.items.iter().filter(|i| i.issue_type.is_some()).count());

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub enum Kind {
@@ -122,6 +123,9 @@ pub struct SelectField {
     pub id: String,
     /// (option id, option name)
     pub options: Vec<(String, String)>,
+    /// The tracker's color per option name (GitHub: GRAY, BLUE, GREEN, …).
+    #[serde(default)]
+    pub colors: HashMap<String, String>,
 }
 
 impl SelectField {
@@ -203,10 +207,46 @@ pub struct Project {
     /// Loaded from Jira (no "Mismatch" filter, no milestone editing yet).
     #[serde(default)]
     pub jira: bool,
+    /// Role of each `status_field` option, in option order (GitHub: from `[github.status]`,
+    /// the rest by position). Empty when the statuses are board `columns` (Jira).
+    #[serde(default)]
+    pub status_roles: Vec<(String, Role)>,
     /// Problems found while loading (e.g. a config names a column the board doesn't
     /// have). Shown once after loading; not cached.
     #[serde(skip)]
     pub warnings: Vec<String>,
+}
+
+impl Project {
+    /// The role of a status option (`status_roles`), if it has one.
+    pub fn status_role(&self, status: &str) -> Option<Role> {
+        self.status_roles.iter().find(|(n, _)| n == status).map(|(_, r)| *r)
+    }
+
+    /// The first status option with this role.
+    pub fn status_with_role(&self, role: Role) -> Option<&str> {
+        self.status_roles.iter().find(|(_, r)| *r == role).map(|(n, _)| n.as_str())
+    }
+
+    /// Where new and reopened issues go: the first active option (else the first one).
+    pub fn start_status(&self) -> Option<&str> {
+        self.status_with_role(Role::Active).or_else(|| self.status_roles.first().map(|(n, _)| n.as_str()))
+    }
+}
+
+/// Roles of the status options, in option order: `configured` ones as given, the last
+/// option `done`, the others `active`. Also the configured names that aren't options.
+pub fn status_roles(options: &[String], configured: &std::collections::BTreeMap<String, Role>) -> (Vec<(String, Role)>, Vec<String>) {
+    let roles = options
+        .iter()
+        .enumerate()
+        .map(|(k, n)| {
+            let default = if k + 1 == options.len() { Role::Done } else { Role::Active };
+            (n.clone(), configured.get(n).copied().unwrap_or(default))
+        })
+        .collect();
+    let unknown = configured.keys().filter(|n| !options.contains(n)).cloned().collect();
+    (roles, unknown)
 }
 
 /// An issue link type (Jira `issueLinkType`): "A <outward> B" is "B <inward> A",

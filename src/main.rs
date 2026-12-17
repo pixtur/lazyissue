@@ -70,7 +70,7 @@ fn main() -> Result<()> {
     // alone) a short dialog picks or creates a project.
     let (target, display) = match (positional.first(), number, loaded) {
         (Some(org), Some(number), l) if !init => {
-            (config::Target::GitHub { org: org.to_string(), number }, l.map(|l| l.display).unwrap_or_default())
+            (config::Target::GitHub { org: org.to_string(), number, fields: Default::default() }, l.map(|l| l.display).unwrap_or_default())
         }
         (None, _, Some(l)) if !init => (l.target, l.display),
         (owner, _, _) => {
@@ -83,7 +83,7 @@ fn main() -> Result<()> {
     };
 
     let backend: Arc<dyn Backend> = match target {
-        config::Target::GitHub { org, number } => Arc::new(GitHub::new(Client::new(github::get_token()?), org, number)),
+        config::Target::GitHub { org, number, fields } => Arc::new(GitHub::new(Client::new(github::get_token()?), org, number, fields)),
         config::Target::Jira(cfg) => {
             // the url may come from a committed config: the token goes only to hosts the
             // user allowed (asked once per host)
@@ -175,7 +175,7 @@ fn show_config(loaded: Option<&config::Loaded>) {
         println!("person:    {name} = {short}");
     }
     match &l.target {
-        config::Target::GitHub { org, number } => {
+        config::Target::GitHub { org, number, .. } => {
             println!("backend:   github");
             // offline: whether the owner is a user or an organization (URL) is unknown here
             println!("project:   {org}, number {number}");

@@ -48,6 +48,13 @@ All notable changes to lazyissue. The format follows
 - **Cut-off titles fade out:** an issue title too long for the list no longer stops
   abruptly. Its last few letters fade into the row's background (also on the cursor and
   selected rows) and it ends in `…`.
+- **GitHub: status roles instead of fixed names.** `d`, `x`, reopening, new issues and the
+  *Mismatch* filter used the names *Todo*, *Done* and *Closed*. They now go by the role of
+  each Status option, as Jira's columns do: by default the last option is *done* and the
+  others *active*; `[github.status]` sets your own (`muted`, `active`, `done`, `closed`).
+  `x` sets the first *closed* option, or the *done* one if there is none (before: a
+  *Closed* option the default template doesn't have). The fields can be named with
+  `status_field` and `size_field`. Statuses and sizes show GitHub's own option colors.
 - **Less CPU, faster with many issues.** While nothing happens the screen is redrawn once
   a second instead of ten times. A frame computes the list rows and search matches once
   (they were computed 15–25 times per frame) and builds only the rows on screen, so long

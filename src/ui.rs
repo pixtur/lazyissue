@@ -295,7 +295,7 @@ fn draw_section(
         } else {
             entries
                 .iter()
-                .filter(|e| e.filter != Filt::Any && described.iter().any(|it| App::panel_match(panel, &e.filter, it)))
+                .filter(|e| e.filter != Filt::Any && described.iter().any(|it| app.panel_match(panel, &e.filter, it)))
                 .map(|e| e.label.as_str())
                 .collect()
         };
@@ -329,11 +329,11 @@ fn draw_section(
         }
         // the issue under the cursor (the one in the detail panel): filled
         if let Some(f) = cursor_issue {
-            if App::panel_match(panel, &e.filter, f) {
+            if app.panel_match(panel, &e.filter, f) {
                 return Some(true);
             }
         }
-        let n = described.iter().filter(|it| App::panel_match(panel, &e.filter, it)).count();
+        let n = described.iter().filter(|it| app.panel_match(panel, &e.filter, it)).count();
         match cursor_issue {
             // other selected issues: outlined
             Some(_) => (n > 0).then_some(false),
@@ -508,11 +508,11 @@ impl RowCtx {
     }
 }
 
-/// Color of an issue's status: by its board column's role (Jira) or the status name.
+/// Color of an issue's status: by its board column's role (Jira), else the option's color.
 fn status_col(app: &App, it: &Item) -> Color {
     match app.project.as_ref().and_then(|p| p.column(it.status.as_deref()?)) {
         Some(c) => role_color(c.role),
-        None => status_color(it.status.as_deref()),
+        None => app.project.as_ref().map_or(OVERLAY0, |p| status_color(p, it.status.as_deref())),
     }
 }
 
@@ -613,10 +613,13 @@ fn item_row(app: &App, it: &Item, ctx: &RowCtx, bg: Option<Color>) -> Row<'stati
                 }
                 None => label_spans(&it.labels),
             })),
-            C::StatusName => Cell::from(Span::styled(it.status.clone().unwrap_or_default(), fg(status_color(it.status.as_deref())))),
+            C::StatusName => Cell::from(Span::styled(it.status.clone().unwrap_or_default(), fg(app.project.as_ref().map_or(OVERLAY0, |p| status_color(p, it.status.as_deref()))))),
             C::Size => Cell::from(Span::styled(
                 it.size.clone().unwrap_or_default(),
-                fg(it.size.as_deref().map(size_color).unwrap_or(OVERLAY0)),
+                fg(match (&app.project, it.size.as_deref()) {
+                    (Some(p), Some(s)) => size_color(p, s),
+                    _ => OVERLAY0,
+                }),
             )),
             C::Milestone => Cell::from(Span::styled(clean(&it.milestone.clone().unwrap_or_default()), fg(BLUE))),
         });
@@ -1556,7 +1559,10 @@ fn draw_detail(f: &mut Frame, area: Rect, app: &App) {
             key("Size"),
             Span::styled(
                 it.size.clone().unwrap_or("—".into()),
-                fg(it.size.as_deref().map(size_color).unwrap_or(OVERLAY0)),
+                fg(match (&app.project, it.size.as_deref()) {
+                    (Some(p), Some(s)) => size_color(p, s),
+                    _ => OVERLAY0,
+                }),
             ),
         ]));
     }

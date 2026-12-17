@@ -370,15 +370,21 @@ size, copy. `Esc` clears the selection.
 
 ### Done, not planned, mismatch
 
-- **`d` – Mark as done:** closes the issue as *completed* **and** sets Status to *Done*.
-  Pressing it on a done issue reopens it (Status → *Todo*).
+The Status options have roles, like Jira's board columns: by default the **last** option
+(*Done* in GitHub's template) is *done* and the others are *active*. Set your own under
+`[github.status]` (see [Configuration](#configuration)), e.g. a *closed* option for `x`.
+
+- **`d` – Mark as done:** closes the issue as *completed* **and** sets Status to the first
+  *done* option. Pressing it on a done issue reopens it (Status → the first *active*
+  option, *Todo* in GitHub's template).
 - **`D` – Done in milestone:** first pick a milestone (all milestones are offered, including
   closed ones), then mark as done. Useful for work that actually landed in an earlier
   release. Both happen as one undo step, and `D` never reopens.
-- **`x` – Not planned:** closes as *not planned* and sets Status to *Closed*. Again: reopen.
+- **`x` – Not planned:** closes as *not planned* and sets Status to the first *closed*
+  option (without one: the *done* option). Again: reopen.
 - **Mismatch** (State panel) lists issues whose GitHub state disagrees with the project
-  Status, for example closed on GitHub but still *Todo*, or open but *Done*. That's
-  a good list to clean up with `d`/`x`.
+  Status: closed on GitHub but in an *active* status, or open but in a *done* or *closed*
+  one. That's a good list to clean up with `d`/`x`.
 
 When an edit moves an issue into a sidebar entry (a milestone, status, label, state),
 that entry **flashes** briefly so you see where it went.
@@ -395,7 +401,7 @@ lazyissue inserts the new issue **below the cursor**. On a separator, it goes
 to the **top of that group**. It takes what you are looking at from the filters:
 
 - the **milestone** filter (e.g. *v4.5*);
-- the **status** filter, otherwise *Todo*;
+- the **status** filter, otherwise the first *active* status (*Todo* in GitHub's template);
 - the **type** filter (e.g. *Bug*);
 - a **label** filter, as its label;
 - the **repository** of the issue next to it.
@@ -488,9 +494,9 @@ Press **`?`** in the app for the same list.
 
 | Key | Action |
 |---|---|
-| `d` | Mark as done (close as completed + Status *Done*); again: reopen |
+| `d` | Mark as done (close as completed + the *done* status); again: reopen |
 | `D` | Pick a milestone, then mark as done |
-| `x` | Close as not planned (+ Status *Closed*); again: reopen. Jira: into the first *closed* column |
+| `x` | Close as not planned (+ the *closed* status, else the *done* one); again: reopen. Jira: into the first *closed* column |
 | `m` | Set milestone (popup). `→`/`Tab` opens a second column with that milestone's groups: pick one (`j`/`k` or its digit) to land at the top of that group; `←` goes back. The default *keep position* only changes the milestone |
 | `M` / `>` | Move to the next open milestone |
 | `<` | Move to the previous open milestone |
@@ -607,7 +613,17 @@ writes it for you):
 [github]
 org = "example-org"   # user or organization
 project = 3
+# optional:
+# status_field = "Status"  # the single-select field shown as status (default: Status)
+# size_field = "Size"      # the one shown as size (default: Size)
+
+# [github.status]          # optional: role per Status option (muted, active, done, closed)
+# "Backlog" = "muted"      # options not listed: the last one done, the others active
+# "Won't do" = "closed"    # x sets the first closed option
 ```
+
+Statuses and sizes are shown in the colors set for them in GitHub. A name under
+`[github.status]` that isn't an option of the field is reported when the project loads.
 
 lazyissue looks for it in the current folder and its parent folders, like git does with
 `.git`. Next to it, an optional `.lazyissue.local.toml` holds personal settings. It overrides

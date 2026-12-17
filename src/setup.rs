@@ -324,7 +324,7 @@ pub fn run(dir: &Path, owner: Option<String>) -> Result<Option<Target>> {
     let file = dlg.choose_file()?;
     let dir = root.unwrap_or_else(|| dir.to_path_buf());
     save_config(&mut dlg, &dir, file, &owner_of, number)?;
-    Ok(Some(Target::GitHub { org: owner_of, number }))
+    Ok(Some(Target::GitHub { org: owner_of, number, fields: Default::default() }))
 }
 
 #[cfg(test)]
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(file, LOCAL_FILE);
         assert!(save_config(&mut d, &dir, file, "example-org", 4).unwrap());
         let text = std::fs::read_to_string(dir.join(LOCAL_FILE)).unwrap();
-        assert_eq!(crate::config::find(&dir).unwrap().unwrap().target, Target::GitHub { org: "example-org".into(), number: 4 }, "{text}");
+        assert_eq!(crate::config::find(&dir).unwrap().unwrap().target, Target::GitHub { org: "example-org".into(), number: 4, fields: Default::default() }, "{text}");
         // an existing file stays
         assert!(!save_config(&mut d, &dir, file, "other", 9).unwrap());
         assert_eq!(std::fs::read_to_string(dir.join(LOCAL_FILE)).unwrap(), text);

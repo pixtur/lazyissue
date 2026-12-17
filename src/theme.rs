@@ -19,15 +19,14 @@ pub const PEACH: Color = Color::Rgb(0xfa, 0xb3, 0x87);
 pub const RED: Color = Color::Rgb(0xf3, 0x8b, 0xa8);
 pub const MAUVE: Color = Color::Rgb(0xcb, 0xa6, 0xf7);
 
-pub fn status_color(s: Option<&str>) -> Color {
-    match s.map(|s| s.to_lowercase()).as_deref() {
-        Some("todo") => SUBTEXT,
-        Some("in progress") => YELLOW,
-        Some("done") => GREEN,
-        Some("closed") => MAUVE,
-        Some(_) => SAPPHIRE,
-        None => OVERLAY0,
+/// Color of a status option (`status_field`): the tracker's own color for it, else its
+/// role's color. Never by name.
+pub fn status_color(p: &crate::model::Project, s: Option<&str>) -> Color {
+    let Some(s) = s else { return OVERLAY0 };
+    if let Some(c) = p.status_field.as_ref().and_then(|f| f.colors.get(s)) {
+        return type_color(c);
     }
+    p.status_role(s).map_or(SAPPHIRE, role_color)
 }
 
 /// Color of a status column by its role (Jira board).
@@ -44,13 +43,17 @@ pub fn role_color(r: crate::model::Role) -> Color {
 /// A darker, calmer green for finished work.
 pub const DONE_GREEN: Color = Color::Rgb(0x5f, 0x9e, 0x6e);
 
-pub fn size_color(s: &str) -> Color {
-    match s {
-        "S" => GREEN,
-        "M" => TEAL,
-        "L" => YELLOW,
-        "XL" => PEACH,
-        _ => RED,
+/// Color of a size option: the tracker's own color, else by its place among the options
+/// (first: green … last: red). Never by name.
+pub fn size_color(p: &crate::model::Project, s: &str) -> Color {
+    let Some(f) = p.size_field.as_ref() else { return OVERLAY0 };
+    if let Some(c) = f.colors.get(s) {
+        return type_color(c);
+    }
+    const SCALE: [Color; 5] = [GREEN, TEAL, YELLOW, PEACH, RED];
+    match f.options.iter().position(|(_, n)| n == s) {
+        Some(k) => SCALE[(k * SCALE.len() / f.options.len().max(1)).min(SCALE.len() - 1)],
+        None => OVERLAY0,
     }
 }
 
