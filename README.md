@@ -718,7 +718,7 @@ Source layout:
 | File | Role |
 |---|---|
 | `src/main.rs` | Terminal setup, event loop, external editor |
-| `src/app.rs` | State, key handling, filtering, ordering, groups, undo |
+| `src/app/` | State, key handling, filtering, ordering, groups, undo, sync worker (one file per topic) |
 | `src/ui.rs` | Rendering (ratatui): panels, list, detail, popups, editor, animations |
 | `src/backend.rs` | `Backend` trait (the interface to a tracker) and the remote operations |
 | `src/github.rs` | GitHub GraphQL/REST client, loading, mutations; the `GitHub` backend |

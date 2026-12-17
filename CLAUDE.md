@@ -62,7 +62,12 @@ Before calling a change finished, it must build without warnings and all tests m
 | File | Role |
 |---|---|
 | `src/main.rs` | Argument parsing, terminal setup, event loop (redraws on input, messages and animation, else once a second), external editor, the Jira host check before the token is used |
-| `src/app.rs` | `App` state, key handling, filters, ordering, groups, undo (`UndoGroup`, refused when the touched fields changed since), write questions (`Confirm`), `sync_worker`. `apply_change` applies a `Change` to the local model. `begin_frame` / `end_frame` compute the rows once per drawn frame |
+| `src/app/mod.rs` | `App` state and its types, `App::new`, messages from the backend (`on_msg`), polling, `tick`, `begin_frame` / `end_frame` (rows computed once per drawn frame) |
+| `src/app/view.rs` | Sidebar entries, filters (`panel_match`), list rows, sections, search |
+| `src/app/create.rs`, `rows.rs` | New issues, paste, rename; rows under the cursor, the separators file, sequences, targets |
+| `src/app/changes.rs` | Change groups, undo (`UndoGroup`, refused when the touched fields changed since), write questions (`Confirm`), done / not planned; `apply_change` applies a `Change` to the local model |
+| `src/app/ordering.rs`, `popups.rs`, `input.rs`, `keys.rs` | Mouse and moves, groups; popups, links, copy; text boxes and completion; keys per panel and the write guards |
+| `src/app/text.rs`, `sync.rs`, `tests.rs` | `TextInput`; `sync_worker`; the app tests (fake projects, no network) |
 | `src/ui.rs` | Rendering: sidebar, list (only the rows on screen), detail, popups, editor, animations, markdown |
 | `src/backend.rs` | `Backend` trait (`load`, `comments`, `create_issue`, `create_milestone`, `execute`, `name`, `cache_key`, `read_only`, `check_write`, `refuses_stale_writes`, `body_loss`, `writes_per_minute`, `write_mode`, `mention_people`, `poll`, `merged`, `versions_after`), `RemoteOp` (`translate` replaces placeholder ids in issue fields only), `Created`. The app only knows `Arc<dyn Backend>` |
 | `src/github.rs` | GitHub GraphQL/REST `Client` and the `GitHub` backend (owner + project number; users and organizations) |
@@ -79,7 +84,7 @@ Before calling a change finished, it must build without warnings and all tests m
 
 Data flow for an edit:
 
-1. A key handler in `app.rs` builds `Change`s, applies them locally and pushes an undo entry.
+1. A key handler in `src/app/` builds `Change`s, applies them locally and pushes an undo entry.
 2. Matching `RemoteOp`s go into an unbounded channel.
 3. `app::sync_worker` runs them through the backend, **strictly in order**, each op in its
    own task (a panic is that op's error). Placeholder ids of issues created in this
