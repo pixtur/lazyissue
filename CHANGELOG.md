@@ -6,6 +6,8 @@ All notable changes to lazyissue. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 
 - **Spell checking:** misspelled words in comments, descriptions, new issues and renames
