@@ -16,7 +16,9 @@ All notable changes to lazyissue. The format follows
   detects it (from the issue's text when a comment box opens, from your text once there
   are enough words) among your system's preferred languages that have a dictionary, and
   shows it in the box's border (`de (detected) · ctrl-t`). `Ctrl+T` or `F7` cycles
-  detected → each language → off; the choice is kept per issue, locally. Languages,
+  detected → each language → off; the choice is kept per issue, locally. `Alt+A` adds
+  the word at the cursor to a personal word list (`words.txt` in the config folder, right
+  in every language). Languages,
   extra dictionary folders, a straight underline or off under `[spell]` in
   `.lazyissue.local.toml`; a configured language without a dictionary is reported at the
   start.

@@ -145,4 +145,26 @@ impl App {
         }
         self.spell_saved = saved;
     }
+
+    /// Alt+A in a text box: the word at the cursor (or just before it) goes on the
+    /// personal word list (`spell::words_path`), right in every language from now on.
+    pub(super) fn add_spell_word(&mut self) {
+        let Some(active) = self.spell_active() else {
+            return self.info("Spell checking is off here");
+        };
+        let (Some(sp), Some(ip)) = (self.spell.as_ref(), self.input.as_ref()) else { return };
+        let t = if ip.kind == InputKind::NewIssue && ip.in_body { &ip.body } else { &ip.input };
+        let Some(w) = crate::spell::words(&t.chars).into_iter().find(|w| w.start <= t.cursor && t.cursor <= w.end) else {
+            return self.info("No word at the cursor to add");
+        };
+        let word: String = t.chars[w].iter().collect();
+        if active.lang.is_some_and(|l| sp.correct(l, &word) == Some(true)) {
+            return self.info(format!("'{word}' is already spelled right"));
+        }
+        match sp.add_word(&word) {
+            Ok(Some(p)) => self.info(format!("Added '{word}' to your words ({})", p.display())),
+            Ok(None) => self.info(format!("Added '{word}' to your words (this session)")),
+            Err(e) => self.error(format!("Can't add the word: {e}")),
+        }
+    }
 }

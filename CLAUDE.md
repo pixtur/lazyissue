@@ -78,7 +78,7 @@ Before calling a change finished, it must build without warnings and all tests m
 | `src/attach.rs` | Attachments and images of an issue (`O`): Jira's attachment field, image and file links in a markdown body (pure, tested) |
 | `src/people.rs` | Initials for the assignee column (`Last, First (…)`, clashes, aliases) |
 | `src/complete.rs` | Completion in the text boxes: `@` people, `#` issues (pure matching, `token_at`, `apply`) |
-| `src/spell.rs` | Spell checking: which words are prose (`words`, pure), `Checker` (Windows `ISpellChecker` in its own thread, Hunspell via `spellbook`), `Speller` (cache, only visible words), `start` from `[spell]`, `UndercurlWriter` (the terminal writer that makes the `MARK` underline curly) |
+| `src/spell.rs` | Spell checking: which words are prose (`words`, pure), `Checker` (Windows `ISpellChecker` in its own thread, Hunspell via `spellbook`), `Speller` (cache, only visible words), `start` from `[spell]`, the personal word list (`words_path`, `add_word`), `UndercurlWriter` (the terminal writer that makes the `MARK` underline curly) |
 | `src/model.rs` | Data types: `Project`, `Item`, `SelectField`, `Milestone`, separators, UI state |
 | `src/cache.rs` | Files in `~/.cache/lazyissue/` (project cache, separators, UI state), written atomically (`write_atomic`); a damaged groups file is kept aside. Tests use a temp folder |
 | `src/config.rs` | `.lazyissue.toml` / `.lazyissue.local.toml`: upward lookup, merge, strict validation, `Target` |

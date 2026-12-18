@@ -98,10 +98,14 @@ ships with lazyissue.
 - [x] Language list from the system, detection per text box, `Ctrl+T` / `F7` per issue
   (saved in the cache folder), label in the box border
 - [ ] macOS `NSSpellChecker`
-- [ ] Suggestions for the word under the cursor; add a word to a personal word list
+- [x] Personal word list: `Alt+A` adds the word at the cursor to `<config folder>/lazyissue/words.txt`
+  (a plain file, one word per line, right in every language)
+- [ ] Suggestions for the word under the cursor
 
 ## Open questions
 
-- Should the personal word list live in the cache folder or in the config file?
+- Decided: the personal word list is a file in the config folder (next to `jira-hosts`),
+  not the cache folder (words are kept, not recomputed) and not the config file
+  (appended to by the app, edited by hand). A shared project list was left out.
 - The curly underline has only been checked by unit tests of the writer, not yet by eye
   in each terminal listed in the README.

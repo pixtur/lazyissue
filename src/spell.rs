@@ -102,6 +102,23 @@ pub struct Speller {
     langs: Vec<String>,
     checkers: Checkers,
     cache: RefCell<HashMap<(usize, String), bool>>,
+    /// The personal word list: right in every language (`Alt+A` adds the word at the
+    /// cursor). Kept in `words_path`, one word per line.
+    own: RefCell<std::collections::HashSet<String>>,
+    words_path: Option<PathBuf>,
+}
+
+/// The personal word list: `<config folder>/lazyissue/words.txt` (None in tests).
+pub fn words_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    Some(dirs::config_dir()?.join(crate::cache::APP_DIR).join("words.txt"))
+}
+
+/// The words of a word list file: one per line; blank lines and `#` comments skipped.
+pub fn read_words(text: &str) -> std::collections::HashSet<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
 }
 
 impl Speller {
@@ -110,7 +127,52 @@ impl Speller {
     pub fn ready(langs: &[&str], checkers: Vec<Box<dyn Checker>>) -> Self {
         let cell = OnceLock::new();
         let _ = cell.set(checkers);
-        Self { langs: langs.iter().map(|l| l.to_string()).collect(), checkers: Arc::new(cell), cache: RefCell::default() }
+        Self {
+            langs: langs.iter().map(|l| l.to_string()).collect(),
+            checkers: Arc::new(cell),
+            cache: RefCell::default(),
+            own: RefCell::default(),
+            words_path: None,
+        }
+    }
+    /// The personal word list: read from `path` (missing: empty); added words go there.
+    pub fn with_words(mut self, path: Option<PathBuf>) -> Self {
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        self.own = RefCell::new(read_words(&text));
+        self.words_path = path;
+        self
+    }
+    /// Is the word on the personal list? A word listed in lowercase also counts with
+    /// a capital first letter (at the start of a sentence).
+    fn listed(&self, word: &str) -> bool {
+        let own = self.own.borrow();
+        own.contains(word) || {
+            let mut c = word.chars();
+            c.next().is_some_and(char::is_uppercase) && c.all(|c| !c.is_uppercase()) && own.contains(&word.to_lowercase())
+        }
+    }
+    /// Put a word on the personal list (and into its file). Returns where it went.
+    pub fn add_word(&self, word: &str) -> Result<Option<PathBuf>, String> {
+        let word = word.trim();
+        if word.is_empty() || word.contains(char::is_whitespace) {
+            return Err(format!("not a single word: '{word}'"));
+        }
+        if let Some(p) = &self.words_path {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+            }
+            // appended: a file the user edited keeps its order and comments
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .map_err(|e| format!("can't write {}: {e}", p.display()))?;
+            let starts_new_line = std::fs::read(p).map_or(true, |b| b.is_empty() || b.ends_with(b"\n"));
+            let line = if starts_new_line { format!("{word}\n") } else { format!("\n{word}\n") };
+            f.write_all(line.as_bytes()).map_err(|e| format!("can't write {}: {e}", p.display()))?;
+        }
+        self.own.borrow_mut().insert(word.to_string());
+        Ok(self.words_path.clone())
     }
     /// A speller whose checkers (one per language, in order) are built in a background
     /// thread: until they are there, nothing is marked or detected.
@@ -120,7 +182,7 @@ impl Speller {
         let _ = std::thread::Builder::new().name("spell-load".into()).spawn(move || {
             let _ = c.set(build());
         });
-        Self { langs, checkers, cache: RefCell::default() }
+        Self { langs, checkers, cache: RefCell::default(), own: RefCell::default(), words_path: None }
     }
     /// The languages, in the order of the list.
     pub fn languages(&self) -> &[String] {
@@ -132,6 +194,9 @@ impl Speller {
     /// Is the word right in language `lang`? None while the checkers load.
     pub fn correct(&self, lang: usize, word: &str) -> Option<bool> {
         let checker = self.checkers.get()?.get(lang)?;
+        if self.listed(word) {
+            return Some(true);
+        }
         let key = (lang, word.to_string());
         if let Some(&ok) = self.cache.borrow().get(&key) {
             return Some(ok);
@@ -720,7 +785,8 @@ pub fn start(cfg: &SpellConfig) -> (Option<Speller>, Vec<String>) {
                 }
             })
             .collect()
-    });
+    })
+    .with_words(words_path());
     (Some(speller), warnings)
 }
 
@@ -1067,6 +1133,43 @@ mod tests {
         assert_eq!(run(&[mark.as_bytes(), b"\x1b[58;2;0;0;5m"]), format!("{out}\x1b[58:2::0:0:5m"));
         // underline off, then the mark: nothing
         assert_eq!(run(&[b"\x1b[4m\x1b[24m", mark.as_bytes()]), format!("\x1b[4m\x1b[24m{out}"));
+    }
+
+    /// The personal word list: read from its file (blank lines and `#` comments
+    /// skipped), right in every language, a lowercase entry also capitalized; an added
+    /// word is appended to the file (also one without a last newline).
+    #[test]
+    fn personal_word_list() {
+        struct Only(&'static str);
+        impl Checker for Only {
+            fn check(&self, w: &str) -> bool {
+                w == self.0
+            }
+        }
+        let d = std::env::temp_dir().join(format!("ls-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join("sub").join("words.txt");
+        // no file yet: empty list, the folder is made on the first add
+        let sp = Speller::ready(&["xx-YY", "zz-ZZ"], vec![Box::new(Only("house")), Box::new(Only("haus"))]).with_words(Some(path.clone()));
+        assert_eq!(sp.correct(0, "Sixel"), Some(false));
+        assert_eq!(sp.add_word("Sixel").unwrap().as_deref(), Some(path.as_path()));
+        assert_eq!((sp.correct(0, "Sixel"), sp.correct(1, "Sixel")), (Some(true), Some(true)), "every language");
+        assert_eq!(sp.correct(0, "sixel"), Some(false), "a capitalized entry stays capitalized");
+        // a file edited by hand: no last newline, comments, blank lines
+        std::fs::write(&path, "# my words\n\nSixel\nkitty").unwrap();
+        let sp = Speller::ready(&["xx-YY"], vec![Box::new(Only("house"))]).with_words(Some(path.clone()));
+        assert_eq!(sp.correct(0, "kitty"), Some(true));
+        assert_eq!(sp.correct(0, "Kitty"), Some(true), "at the start of a sentence");
+        assert_eq!(sp.correct(0, "KITTY"), Some(false));
+        assert_eq!(sp.correct(0, "my"), Some(false), "comments are no words");
+        sp.add_word("ratatui").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# my words\n\nSixel\nkitty\nratatui\n");
+        assert!(sp.add_word("two words").is_err() && sp.add_word(" ").is_err());
+        // without a file (tests, no config folder): this session only
+        let sp = Speller::ready(&["xx-YY"], vec![Box::new(Only("house"))]);
+        assert_eq!(sp.add_word("Sixel").unwrap(), None);
+        assert_eq!(sp.correct(0, "Sixel"), Some(true));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Underline colors go out in the colon form: a terminal that doesn't know them

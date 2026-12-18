@@ -686,6 +686,37 @@ fn text_box_undo_redo() {
     assert_eq!(t.text(), "Ohhello world?");
 }
 
+/// Alt+A adds the word at the cursor (or just before it) to the personal word list:
+/// it isn't marked any more; a right word or no word says so.
+#[test]
+fn alt_a_adds_the_word_at_the_cursor() {
+    struct Known;
+    impl crate::spell::Checker for Known {
+        fn check(&self, w: &str) -> bool {
+            ["the", "with", "a"].contains(&w)
+        }
+    }
+    let alt_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT);
+    let (mut a, _rt) = app(&["A"]);
+    a.spell = Some(crate::spell::Speller::ready(&["xx-YY"], vec![Box::new(Known)]));
+    let mut input = TextInput::new("the Sixel with a");
+    input.cursor = 9; // right after "Sixel"
+    a.input = Some(InputPopup { body: TextInput::new(""), in_body: false, kind: InputKind::Comment, item_id: "A".into(), title: "t".into(), input });
+    let sp = |a: &App| a.spell.as_ref().unwrap().correct(0, "Sixel");
+    assert_eq!(sp(&a), Some(false));
+    a.on_key(alt_a);
+    assert_eq!(sp(&a), Some(true));
+    assert!(a.message.as_ref().unwrap().0.contains("Added 'Sixel'"), "{:?}", a.message);
+    assert_eq!(a.input.as_ref().unwrap().input.text(), "the Sixel with a", "nothing typed");
+    // a right word, and a space between words
+    a.input.as_mut().unwrap().input.cursor = 1;
+    a.on_key(alt_a);
+    assert!(a.message.as_ref().unwrap().0.contains("already spelled right"), "{:?}", a.message);
+    a.input = Some(InputPopup { body: TextInput::new(""), in_body: false, kind: InputKind::Comment, item_id: "A".into(), title: "t".into(), input: TextInput::new("the   ") });
+    a.on_key(alt_a);
+    assert!(a.message.as_ref().unwrap().0.contains("No word"), "{:?}", a.message);
+}
+
 /// Spell checking: misspelled words in comments, titles and descriptions are drawn
 /// with the marker underline; names (groups) are not checked; nothing without a speller.
 #[test]

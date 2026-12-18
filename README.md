@@ -576,6 +576,7 @@ code blocks peach, quotes dimmed, `<!-- comments -->` grey.
 | `Ctrl+Z` | Undo: a typed word, a run of deletes, a paste or the text from your editor at a time |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | Redo |
 | `Ctrl+T`, `F7` | Spelling language: detected → each language → off ([spell checking](#spell-checking)) |
+| `Alt+A` | Add the word at the cursor to your personal word list ([spell checking](#spell-checking)) |
 | `Tab` | Insert two spaces |
 | `Ctrl+X` `Ctrl+E` | Continue in `$VISUAL` / `$EDITOR` (as in bash); the text comes back into the editor, and `Ctrl+Z` brings back what was there before |
 
@@ -644,6 +645,13 @@ languages = ["en-US", "de-DE"]    # in this order; the first is the fallback
 # dictionaries = ["~/dicts"]      # more folders with Hunspell files (xx_YY.aff + xx_YY.dic)
 # underline = "straight"          # for terminals that don't draw curly underlines
 ```
+
+**Your own words.** `Alt+A` in a text box adds the word at the cursor (or just before it)
+to your personal word list. It is then right in every language, and a word added in
+lowercase also counts with a capital first letter. The list is a plain file, one word per
+line (`#` starts a comment), so you can edit it: `~/.config/lazyissue/words.txt` on Linux,
+`~/Library/Application Support/lazyissue/words.txt` on macOS,
+`%APPDATA%\lazyissue\words.txt` on Windows.
 
 A language without a dictionary is reported at the start; with none at all, spell
 checking is off (and that is reported too).

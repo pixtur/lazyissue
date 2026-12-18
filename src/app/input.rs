@@ -31,6 +31,10 @@ impl App {
             self.ctrl_x = true;
             return self.info("Ctrl+X: Ctrl+E continues in your editor");
         }
+        // Alt+A: the word at the cursor goes on the personal word list
+        if k.modifiers.contains(KeyModifiers::ALT) && matches!(k.code, KeyCode::Char('a') | KeyCode::Char('A')) {
+            return self.add_spell_word();
+        }
         // Ctrl+T (F7, Word's spelling key): the spelling language of a prose box
         let prose = self.input.as_ref().is_some_and(|ip| {
             matches!(ip.kind, InputKind::Comment | InputKind::Rename | InputKind::Body | InputKind::NewIssue)
